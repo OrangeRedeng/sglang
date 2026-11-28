@@ -10,6 +10,8 @@ from __future__ import annotations
 import itertools
 import math
 import os
+import hashlib
+import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
@@ -2876,7 +2878,12 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         cache.weight_files = native_adaln_weight_files(weights_path)
         cache.invalidate()
 
-    def _adaln_memo_params(
+    def _adaln_memo_params(self, adaln_input, timestep_bits):
+        lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
+        with lock:
+            return self._adaln_memo_params_locked(adaln_input, timestep_bits)
+
+    def _adaln_memo_params_locked(
         self, adaln_input: torch.Tensor, timestep_bits: tuple[int, ...] | None
     ) -> tuple[tuple[torch.Tensor, ...], ...] | None:
         """Per-block AdaLN parameters memoized by the step's exact timesteps.
@@ -2938,6 +2945,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             return None
         weights = [block.adaln_proj.linear.weight for block in self.blocks]
         version = (
+            "gathered-v1",
             conditioning_weights_epoch(),
             # inference tensors track no version counter
             *(
@@ -2959,9 +2967,30 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             get_tp_world_size(),
             tuple(block.adaln_proj.linear.tp_rank for block in self.blocks),
         )
-        # TP ranks cache local projections; every rank always joins the same
-        # gather, even if its local hit/eviction history differs.
         cached = entries.pop(key, None)
+        if get_tp_world_size() > 1:
+            identity = (
+                timestep_bits,
+                tuple(adaln_input.shape),
+                str(adaln_input.dtype),
+                conditioning_weights_epoch(),
+                get_tp_world_size(),
+            )
+            fingerprint = int.from_bytes(
+                hashlib.sha256(repr(identity).encode()).digest()[:7], "big"
+            )
+            control = torch.tensor(
+                [fingerprint, int(cached is not None)],
+                dtype=torch.int64,
+                device=adaln_input.device,
+            )
+            votes = tensor_model_parallel_all_gather(control).reshape(-1, 2)
+            if not bool(torch.all(votes[:, 0] == fingerprint)):
+                raise RuntimeError(
+                    "AdaLN TP ranks requested different conditioning plans"
+                )
+            if not bool(torch.all(votes[:, 1] == 1)):
+                cached = None
         stats = self.__dict__.setdefault(
             "_adaln_memo_stats",
             dict(hits=0, misses=0, projections=0, evictions=0, gathers=0),
@@ -2972,6 +3001,10 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 block.adaln_proj.project_local(adaln_input) for block in self.blocks
             )
             stats["projections"] += len(self.blocks)
+            if get_tp_world_size() > 1:
+                gathered = tensor_model_parallel_all_gather(torch.stack(outputs))
+                outputs = tuple(gathered.unbind(0))
+                stats["gathers"] += 1
         else:
             stats["hits"] += 1
             outputs, ready = cached
@@ -3001,9 +3034,6 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 ready = module.Event()
                 ready.record(module.current_stream(adaln_input.device))
             entries[key] = (outputs, ready)
-        if get_tp_world_size() > 1:
-            outputs = tensor_model_parallel_all_gather(torch.stack(outputs))
-            stats["gathers"] += 1
         if (
             is_npu
             and os.getenv("SGLANG_H3_ADALN_MEMO_STATS") == "1"
