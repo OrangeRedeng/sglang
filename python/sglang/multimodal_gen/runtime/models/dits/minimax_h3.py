@@ -461,9 +461,7 @@ def _modulate_rmsnorm_scale_shift(
     ):
         eps = norm.eps if norm.eps is not None else torch.finfo(x.dtype).eps
         return rmsnorm_indexed_scale_shift(x, norm.weight, shift, scale, indices, eps)
-    return _modulate_scale_shift(
-        norm(x), shift, scale, indices, dtype=dtype, runs=runs
-    )
+    return _modulate_scale_shift(norm(x), shift, scale, indices, dtype=dtype, runs=runs)
 
 
 def _accepts_mxfp8_input(linear: nn.Module) -> bool:
@@ -2676,7 +2674,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
     def install_hyperflow(self, config) -> None:
         """Copy the unadapted time MLP before the startup LoRA is applied."""
         if self.time_embedder is None or self.adaln_cache is not None:
-            raise ValueError("HyperFlow requires the full H3 time MLP without AdaLN cache")
+            raise ValueError(
+                "HyperFlow requires the full H3 time MLP without AdaLN cache"
+            )
         endpoint = MiniMaxH3TimeEmbedder(self.arch, prefix="endpoint_time_embedder")
         device = current_platform.get_local_torch_device()
         endpoint.to(device=device)
@@ -2708,7 +2708,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 "HyperFlow must be loaded at startup from a local --lora-path file"
             )
         if hyperflow is not None:
-            from sglang.multimodal_gen.runtime.layers.lora.linear import BaseLayerWithLoRA
+            from sglang.multimodal_gen.runtime.layers.lora.linear import (
+                BaseLayerWithLoRA,
+            )
 
             mapping = get_param_names_mapping(self.param_names_mapping)
             expected = {
@@ -2897,7 +2899,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         if (
             timestep_bits is None
             or self.adaln_cache is not None
-            or get_tp_world_size() > 1
+            or (
+                get_tp_world_size() > 1
+                and (not is_npu or os.getenv("SGLANG_H3_NPU_ADALN_MEMO") != "1")
+            )
+            or torch.is_grad_enabled()
             or torch.compiler.is_compiling()
             or adaln_input.device.type not in ("cuda", "npu")
             or (is_npu and os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "0")
@@ -2906,6 +2912,14 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             or is_layerwise_offloaded_module(self)
             or not all(type(block) is MiniMaxH3DiTBlock for block in self.blocks)
             or any(block.adaln_proj is None for block in self.blocks)
+            or (
+                is_npu
+                and any(
+                    type(block.adaln_proj.linear.quant_method)
+                    is not UnquantizedLinearMethod
+                    for block in self.blocks
+                )
+            )
         ):
             return None
         # Query the owning backend; CUDA's capture query is a stub on NPU builds.
@@ -2941,24 +2955,64 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             tuple(adaln_input.shape),
             adaln_input.dtype,
             adaln_input.device,
+            tuple(adaln_input.stride()),
+            get_tp_world_size(),
+            tuple(block.adaln_proj.linear.tp_rank for block in self.blocks),
         )
-        outputs = entries.pop(key, None)
-        profile_scope = nullcontext()
-        if is_npu and torch.autograd.profiler._is_profiler_enabled:
-            event = "h3_adaln_memo_miss" if outputs is None else "h3_adaln_memo_hit"
-            profile_scope = torch.profiler.record_function(event)
-        with profile_scope:
-            if outputs is None:
-                outputs = [
-                    block.adaln_proj.project_local(adaln_input) for block in self.blocks
-                ]
-                while len(entries) >= max_entries:
-                    entries.pop(next(iter(entries)))
-            entries[key] = outputs
-            return tuple(
-                block.adaln_proj.split_output(output)
-                for block, output in zip(self.blocks, outputs)
+        # TP ranks cache local projections; every rank always joins the same
+        # gather, even if its local hit/eviction history differs.
+        cached = entries.pop(key, None)
+        stats = self.__dict__.setdefault(
+            "_adaln_memo_stats",
+            dict(hits=0, misses=0, projections=0, evictions=0, gathers=0),
+        )
+        if cached is None:
+            stats["misses"] += 1
+            outputs = tuple(
+                block.adaln_proj.project_local(adaln_input) for block in self.blocks
             )
+            stats["projections"] += len(self.blocks)
+        else:
+            stats["hits"] += 1
+            outputs, ready = cached
+            if ready is not None:
+                torch.get_device_module(adaln_input.device).current_stream(
+                    adaln_input.device
+                ).wait_event(ready)
+        size = sum(t.numel() * t.element_size() for t in outputs)
+        budget = 256 * 1024**2
+
+        def entry_bytes(value):
+            return sum(t.numel() * t.element_size() for t in value[0])
+
+        while entries and (
+            len(entries) >= max_entries
+            or sum(entry_bytes(value) for value in entries.values()) + size > budget
+        ):
+            entries.pop(next(iter(entries)))
+            stats["evictions"] += 1
+        if size <= budget:
+            ready = None
+            if is_npu:
+                module = torch.get_device_module(adaln_input.device)
+                ready = module.Event()
+                ready.record(module.current_stream(adaln_input.device))
+            entries[key] = (outputs, ready)
+        if get_tp_world_size() > 1:
+            outputs = tensor_model_parallel_all_gather(torch.stack(outputs))
+            stats["gathers"] += 1
+        if is_npu:
+            logger.info(
+                "H3 AdaLN memo rank=%s tp=%s counters=%s resident_bytes=%s",
+                self.blocks[0].adaln_proj.linear.tp_rank,
+                get_tp_world_size(),
+                stats,
+                sum(entry_bytes(value) for value in entries.values()),
+            )
+        return tuple(
+            block.adaln_proj.split_output(output)
+            for block, output in zip(self.blocks, outputs)
+        )
 
     def _can_batch_block_adaln(self) -> bool:
         return (
@@ -3400,7 +3454,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                     endpoint_timesteps is None
                     or endpoint_timesteps.shape != timesteps.shape
                 ):
-                    raise ValueError("HyperFlow requires one endpoint for every time pair")
+                    raise ValueError(
+                        "HyperFlow requires one endpoint for every time pair"
+                    )
                 endpoint = self.endpoint_time_embedder(endpoint_timesteps)
                 embedding = embedding + hyperflow.gate * (endpoint - embedding)
             elif endpoint_timesteps is not None:
