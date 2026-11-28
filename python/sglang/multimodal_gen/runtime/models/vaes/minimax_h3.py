@@ -112,12 +112,12 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
                 )
         if current_platform.is_npu():
             requested_batch = int(os.getenv("SGLANG_H3_VAE_TILE_BATCH", "0"))
-            if requested_batch not in (0, 1, 2, 4):
-                raise ValueError("SGLANG_H3_VAE_TILE_BATCH must be one of 1, 2 or 4")
+            if requested_batch not in (0, 1, 2, 4, 8):
+                raise ValueError("SGLANG_H3_VAE_TILE_BATCH must be one of 1, 2, 4 or 8")
             configured_batch = config.decoder_tile_batch or 2
             self.decoder_tile_batch = requested_batch or configured_batch
-            if self.decoder_tile_batch not in (1, 2, 4):
-                raise ValueError("MiniMax H3 NPU tile batch must be one of 1, 2 or 4")
+            if self.decoder_tile_batch not in (1, 2, 4, 8):
+                raise ValueError("MiniMax H3 NPU tile batch must be one of 1, 2, 4 or 8")
             self.window_batch = 1
             register_vae_fast_path_gate(self, self._sgl_gate)
             logger.info(

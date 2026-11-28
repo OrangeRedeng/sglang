@@ -1140,6 +1140,10 @@ def _sample_to_uint8_frames(sample: Any) -> list[Any]:
     """return numpy frames in THCW format"""
     if isinstance(sample, torch.Tensor):
         # sample is raw tensor
+        if sample.device.type == "npu" and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1":
+            from .npu_frame_transfer import iter_npu_frames
+
+            return list(iter_npu_frames(sample))
         if sample.dim() == 3:
             sample = sample.unsqueeze(1)
         sample = (sample * 255).clamp(0, 255).to(torch.uint8)
