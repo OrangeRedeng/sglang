@@ -422,7 +422,9 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             # The coordinator's gather concatenates every rank's chunk on the
             # destination and returns None elsewhere: non-owners send their
             # contribution and receive nothing to assemble or finish.
-            gathered = get_decode_parallel_group_coordinator().gather(stacked, dst=owner)
+            gathered = get_decode_parallel_group_coordinator().gather(
+                stacked, dst=owner, dim=0
+            )
             if tile_rank != owner:
                 return None
             taken = [0] * tile_world_size
@@ -454,18 +456,20 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         tile grid; sample/channel/temporal extents come from this rank's own
         tiles so no decode or gather is spent on discarded bytes."""
         if tasks:
-            sample = tasks[0]
+            spec_shape, spec_dtype = tasks[0].shape, tasks[0].dtype
         else:
             # Latent extent matching one decoder tile, for the tile spec the
             # owner's decode would have produced; placeholder bytes are never
             # read on this rank.
             latent_tile = max(1, self.decoder_tile_size // self.vae_ratio)
-            sample = self._decoded_tile_like(z[..., :latent_tile, :latent_tile])
+            spec = self._decoded_tile_like(z[..., :latent_tile, :latent_tile])
+            spec_shape, spec_dtype = spec.shape, spec.dtype
         height = y_idx[-1] + y_len[-1]
         width = x_idx[-1] + x_len[-1]
         return z.new_empty(
-            (sample.shape[0], sample.shape[1], sample.shape[2], height, width),
-            dtype=sample.dtype,
+            # The assembled output carries the whole window group's samples.
+            (z.shape[0], spec_shape[1], z.shape[2] * self.vae_ratio_t, height, width),
+            dtype=spec_dtype,
             device=z.device,
         )
 
@@ -662,9 +666,9 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         else:
             return self.encode(x)
 
-    def _adaptive_decode(self, z):
+    def _adaptive_decode(self, z, owner_only=False):
         if self.decoder_tiling:
-            return self.tiled_decode(z)
+            return self.tiled_decode(z, owner_only=owner_only)
         else:
             return self.decode(z)
 
@@ -805,14 +809,20 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         pad_frames = self._decode_temporal_pad_frames(z, pad_tokens)
         return int(total_frames), int(pad_frames), int(total_frames - pad_frames)
 
-    def _iter_decoded_windows(self, z, head, tail, count):
+    def _iter_decoded_windows(self, z, head, tail, count, owner_only=False):
         _, window_batch = self._batch_caps()
         if z.device.type == "npu" and window_batch != 1:
             raise RuntimeError(
                 "P02 temporal window batching is blocked pending causal/halo parity"
             )
         return decode_windows(
-            self, z, head=head, tail=tail, count=count, window_limit=window_batch
+            self,
+            z,
+            head=head,
+            tail=tail,
+            count=count,
+            window_limit=window_batch,
+            owner_only=owner_only,
         )
 
     def _blended_frames(self, part, overlap):
@@ -856,7 +866,7 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         )
 
     def _decode_temporal_streaming(
-        self, z, z_head, z_tail, num_chunks, pad_tokens, on_frames
+        self, z, z_head, z_tail, num_chunks, pad_tokens, on_frames, owner_only=False
     ):
         total_frames, pad_frames, output_frames = (
             self._decode_temporal_output_frame_plan(
@@ -900,8 +910,14 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
                     on_frames(dec[:, :, write_pos - copy_frames : write_pos])
             dropped_frames += part_frames - copy_frames
 
-        for i, clip_dec in self._iter_decoded_windows(z, z_head, z_tail, num_chunks):
+        for i, clip_dec in self._iter_decoded_windows(
+            z, z_head, z_tail, num_chunks, owner_only=owner_only
+        ):
             decoded_count += 1
+            if owner_only and not self._am_output_owner():
+                # Non-owner: the gather above already sent this rank's tiles
+                # to the output owner; skip writes, blends and callbacks.
+                continue
             if clip_dec.device != z.device:
                 clip_dec = clip_dec.to(z.device)
 
@@ -940,6 +956,10 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             del clip_dec
 
         if dec is None:
+            if owner_only and not self._am_output_owner():
+                return self._non_owner_temporal_output(
+                    z, z_head, z_tail, num_chunks, pad_tokens
+                )
             raise RuntimeError("decode_temporal streaming produced no output tensor")
         if (
             logical_frames != total_frames
@@ -955,7 +975,31 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
         return dec
 
-    def decode_temporal(self, z, on_frames=None):
+    def _am_output_owner(self) -> bool:
+        """Rank-local: whether this rank materializes the assembled output.
+
+        Collective selection never depends on this; every rank in the decode
+        group runs the same gather with the same owner, so ordering and
+        participation stay identical regardless of the answer.
+        """
+        tile_rank, _ = get_tile_parallel_state()
+        return tile_rank == self._output_owner_rank()
+
+    def _non_owner_temporal_output(self, z, z_head, z_tail, num_chunks, pad_tokens):
+        """Full-geometry placeholder for a non-owner rank; bytes are never
+        read because frame callbacks, blending and finishing are skipped."""
+        _, _, output_frames = self._decode_temporal_output_frame_plan(
+            z, z_head, z_tail, num_chunks, pad_tokens
+        )
+        latent_tile = max(1, self.decoder_tile_size // self.vae_ratio)
+        spec = self._decoded_tile_like(z[..., :latent_tile, :latent_tile])
+        return z.new_empty(
+            (z.shape[0], spec.shape[1], output_frames, z.shape[-2] * self.vae_ratio, z.shape[-1] * self.vae_ratio),
+            dtype=spec.dtype,
+            device=z.device,
+        )
+
+    def decode_temporal(self, z, on_frames=None, owner_only=False):
         chunk_dec = self.tokens_chunk_size * self.vae_ratio_t
 
         isolated_token_num = 0
@@ -992,13 +1036,35 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             pad_z = z[:, :, -1:, :, :].expand(-1, -1, pad_tokens, -1, -1)
             z = torch.cat([z, pad_z], dim=2)
 
+        owner_rank = owner_only and not self._am_output_owner()
+        if owner_rank:
+            # Participate in every per-window gather, then stop: blending and
+            # callbacks would only touch placeholder bytes this rank discards.
+            for _ in self._iter_decoded_windows(
+                z, z_head, z_tail, num_chunks, owner_only=True
+            ):
+                pass
+            return self._non_owner_temporal_output(
+                z, z_head, z_tail, num_chunks, pad_tokens
+            )
         if not self.training and envs.MINIMAX_H3_VAE_DECODER_STREAM_TEMPORAL_CAT:
             return self._decode_temporal_streaming(
-                z, z_head, z_tail, num_chunks, pad_tokens, on_frames
+                z,
+                z_head,
+                z_tail,
+                num_chunks,
+                pad_tokens,
+                on_frames,
+                owner_only=owner_only,
             )
-
+        # The non-owner early return above and this loop issue the same
+        # per-window collectives in the same order on every rank: the
+        # group-wide ``owner_only`` mode selects gather on all ranks, while
+        # ``owner_rank`` only suppresses this rank's byte work.
         decoded_tasks = []
-        for i, clip_dec in self._iter_decoded_windows(z, z_head, z_tail, num_chunks):
+        for i, clip_dec in self._iter_decoded_windows(
+            z, z_head, z_tail, num_chunks, owner_only=owner_only
+        ):
             decoded_tasks.append((i, clip_dec))
 
         clip_dec_list = [clip_dec.to(z.device) for _, clip_dec in decoded_tasks]
@@ -1075,7 +1141,13 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
             recon = self._adaptive_decode(z, owner_only=owner_only)
         else:
-            recon = self.decode_temporal(z, on_frames=on_frames)
+            recon = self.decode_temporal(
+                z,
+                on_frames=None
+                if (owner_only and not self._am_output_owner())
+                else on_frames,
+                owner_only=owner_only,
+            )
 
         if self.use_3d_conv:
             if frame_num is not None:

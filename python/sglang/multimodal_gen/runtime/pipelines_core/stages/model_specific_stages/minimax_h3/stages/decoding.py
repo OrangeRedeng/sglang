@@ -764,23 +764,30 @@ class MiniMaxH3DecodingStage(DecodingStage):
                 server_args.disable_autocast,
                 enabled=visual_autocast_enabled,
             ):
-                output_owner = not (
+                # Owner-only gather is a group-wide mode: every rank in the
+                # decode group must enter the identical collective, so the
+                # opt-in flag (never the rank) selects it. Rank-local
+                # behavior is decided inside the VAE via its output-owner
+                # check; non-owners receive uninitialized placeholders that
+                # no byte-reading consumer below may touch. Default stays
+                # the replicated decode until A3 validation.
+                owner_gather = (
                     model_parallel_is_initialized()
                     and get_decode_parallel_world_size() > 1
-                    and get_decode_parallel_rank() != 0
+                    and os.getenv("SGLANG_H3_VAE_OWNER_GATHER") == "1"
                 )
-                if output_owner:
+                output_owner = not (
+                    owner_gather and get_decode_parallel_rank() != 0
+                )
+                if owner_gather:
+                    video_decode = functools.partial(
+                        selected_video_vae.decode_base, owner_only=True
+                    )
+                else:
                     video_decode = self._get_vae_decode_fn(
                         selected_video_vae,
                         server_args,
                         decode_fn=selected_video_vae.decode_base,
-                    )
-                else:
-                    # The owner-only decode returns an uninitialized
-                    # placeholder here; every byte-reading consumer below is
-                    # guarded by ``output_owner``.
-                    video_decode = functools.partial(
-                        selected_video_vae.decode_base, owner_only=True
                     )
                 finish_frames = functools.partial(
                     self._finish_visual_frames,

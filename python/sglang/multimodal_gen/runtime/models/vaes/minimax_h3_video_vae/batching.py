@@ -67,7 +67,7 @@ def forward_many(
 
 
 def decode_windows(
-    vae, z, *, head, tail, count: int, window_limit: int
+    vae, z, *, head, tail, count: int, window_limit: int, owner_only: bool = False
 ) -> Iterator[tuple[int, torch.Tensor]]:
     """Only equal-shaped adjacent windows share a forward; time stays an axis."""
     if window_limit < 0:
@@ -94,7 +94,7 @@ def decode_windows(
                 head_padding=head is not None and start == 0,
                 tail_padding=tail is not None and stop == count,
             )
-        output = vae._adaptive_decode(value)
+        output = vae._adaptive_decode(value, owner_only=owner_only)
         batch = int(group[0].shape[0])
         if output.shape[0] != len(group) * batch:
             raise RuntimeError("Window decode changed the sample count")
