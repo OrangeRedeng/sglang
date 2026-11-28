@@ -484,7 +484,10 @@ class MiniMaxH3DecodingStage(DecodingStage):
             return False
         return (
             override != "0"
-            and (current_platform.is_cuda() or current_platform.is_npu())
+            and (
+                current_platform.is_cuda()
+                or (current_platform.is_npu() and override == "1")
+            )
             and model_parallel_is_initialized()
             and get_decode_parallel_world_size() > 1
             and server_args.residency_mode("audio_vae") == RESIDENT
