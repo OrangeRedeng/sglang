@@ -964,37 +964,47 @@ class MiniMaxH3DecodingStage(DecodingStage):
                             audio_waveform, audio_sample_rate
                         )
                     if os.getenv("SGLANG_H3_VAE_RAW_DIR"):
-                        import hashlib
-                        from pathlib import Path
-                        from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_vae_graph_bisect import (
-                            raw_receipt,
-                        )
-
-                        root = Path(os.environ["SGLANG_H3_VAE_RAW_DIR"])
-                        root.mkdir(parents=True, exist_ok=True)
-                        rank = (
-                            torch.distributed.get_rank()
-                            if torch.distributed.is_initialized()
-                            else 0
-                        )
-                        token = hashlib.sha256(batch.request_id.encode()).hexdigest()[
-                            :24
-                        ]
-                        target = root / f"{token}.rank-{rank}.json"
-                        with target.open("x") as f:
-                            json.dump(
-                                dict(
-                                    schema="h3.vae_raw.v1",
-                                    request_id=batch.request_id,
-                                    diagnostic=True,
-                                    video=raw_receipt(decoded),
-                                    pcm=raw_receipt(output_audio_waveform),
-                                    sample_rate=audio_sample_rate,
-                                    stage="gathered/blended video before finish normalization and encoding; finalized PCM",
-                                ),
-                                f,
-                                indent=2,
+                        if not output_owner:
+                            # Non-owner decode results are uninitialized
+                            # placeholders; hashing them would manufacture a
+                            # receipt from garbage bytes. The raw diagnostic
+                            # exists only for the output owner.
+                            logger.info(
+                                "H3 VAE raw receipt skipped on non-owner rank"
                             )
+                        else:
+                            import hashlib
+                            from pathlib import Path
+                            from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_vae_graph_bisect import (
+                                raw_receipt,
+                            )
+
+                            root = Path(os.environ["SGLANG_H3_VAE_RAW_DIR"])
+                            root.mkdir(parents=True, exist_ok=True)
+                            rank = (
+                                torch.distributed.get_rank()
+                                if torch.distributed.is_initialized()
+                                else 0
+                            )
+                            token = hashlib.sha256(batch.request_id.encode()).hexdigest()[
+                                :24
+                            ]
+                            target = root / f"{token}.rank-{rank}.json"
+                            with target.open("x") as f:
+                                json.dump(
+                                    dict(
+                                        schema="h3.vae_raw.v1",
+                                        request_id=batch.request_id,
+                                        diagnostic=True,
+                                        output_owner=output_owner,
+                                        video=raw_receipt(decoded),
+                                        pcm=raw_receipt(output_audio_waveform),
+                                        sample_rate=audio_sample_rate,
+                                        stage="gathered/blended video before finish normalization and encoding; finalized PCM",
+                                    ),
+                                    f,
+                                    indent=2,
+                                )
                     if stream is not None:
                         output_file_paths = stream.finish()
                 except BaseException:
