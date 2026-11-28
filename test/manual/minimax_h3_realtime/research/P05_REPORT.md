@@ -23,3 +23,7 @@ H3_REPEATS=3 SGLANG_H3_NPU_ADALN_MEMO=1 bash "$run" --inside "$PWD" B0 /new/arti
 These commands were not executed. Compare every rank's projection outputs at every actual timestep, latents and decoded AV; record cold miss and warm hits separately and exact DiT counts. Repeat changed schedules/conditioning epoch and TP/SP topologies. No quality/latency promotion is authorized by host implementation alone.
 
 Remaining: offline sidecar metadata/loader NPU audit and port, tiered online lifecycle, inference-weight update guarantees, concurrent-forward ownership, fused W8A8 producer implementation, full all-rank counter receipts and matched device matrix. P05 is not a completed A3 exit; P10 must not treat this prototype as accepted.
+
+## Corrective increment
+
+Fully gathered memo uses TP key/hit agreement and consumer stream ownership. Remaining producer fusion needs a compatible quantized-input ABI through existing H3 linear consumers; immutable sidecar and concurrent weight-update paths still need complete static audit. Static inspection only. No execution validation.
