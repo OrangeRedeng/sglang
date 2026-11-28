@@ -1172,17 +1172,59 @@ def _minimax_h3_qknorm_rope_pipelined_attention(
     )
 
 
+def _minimax_h3_laser_head_align() -> int:
+    """Head-count alignment the installed Laser kernel requires, if any.
+
+    The wrapper contract (supported head *widths*, BNSD ``head_num``
+    passthrough) imposes no head-count constraint; a vector-core alignment
+    requirement lives in the compiled operator and is only knowable from the
+    installed A3 kernel inventory (Phase 5). Off by default: no padding is
+    added without an explicit requirement or a Ulysses divisibility need.
+    """
+    value = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN")
+    if not value:
+        return 1
+    try:
+        align = int(value)
+    except ValueError:
+        return 1
+    return align if align > 1 else 1
+
+
+def _minimax_h3_laser_head_padding(
+    local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
+) -> int:
+    """Synthetic Laser heads this topology must add, derived from the actual
+    constraints: Ulysses needs equal head shards (local heads divisible by
+    the Ulysses size) and a configured kernel head alignment must hold even
+    without Ulysses (TP8/SP1: 7 -> 8 when the kernel requires 8-aligned
+    heads). Zero means run unpadded; checkpoint weight shapes never change.
+    """
+    if (
+        tp_size not in (1, 2, 4, 8)
+        or local_heads * tp_size != 56
+        or ring_size != 1
+        or os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS", "0") != "1"
+        or not current_platform.is_npu()
+    ):
+        return 0
+    needed = 0
+    if ulysses_size > 1 and local_heads % ulysses_size:
+        needed = max(needed, (-local_heads) % ulysses_size)
+    align = _minimax_h3_laser_head_align()
+    if align > 1 and local_heads % align:
+        needed = max(needed, (-local_heads) % align)
+    return needed
+
+
 def _minimax_h3_laser_sp8_padding(
     local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
 ) -> bool:
     return (
-        tp_size in (1, 2, 4, 8)
-        and local_heads * tp_size == 56
-        and ring_size == 1
-        and ulysses_size > 1
-        and local_heads % ulysses_size != 0
-        and os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
-        and current_platform.is_npu()
+        _minimax_h3_laser_head_padding(
+            local_heads, tp_size, ulysses_size, ring_size
+        )
+        > 0
     )
 
 
@@ -1210,19 +1252,22 @@ def _minimax_h3_attention_core_impl(
     _minimax_h3_bind_attention_backend(attention, q.dtype)
 
     local_heads = q.shape[1]
-    pad_heads = (
-        ulysses_active
-        and not ring_active
+    head_padding = 0
+    if (
+        not ring_active
         and attention._attention_backend_enum is AttentionBackendEnum.LASER_ATTN
-        and _minimax_h3_laser_sp8_padding(
+    ):
+        head_padding = _minimax_h3_laser_head_padding(
             local_heads, attention.tp_size, get_ulysses_ctx()[0], 1
         )
-    )
+    pad_heads = head_padding > 0
     if pad_heads:
-        # Equal head shards keep the existing Ulysses collectives usable.
-        padding = (-local_heads) % get_ulysses_ctx()[0]
+        # Synthetic heads join after projection and RoPE and leave before the
+        # output projection; scaling, ordering and collective semantics are
+        # unchanged, and the pipelined path below stays eligible.
         q, k, v = (
-            nn.functional.pad(tensor, (0, 0, 0, padding)) for tensor in (q, k, v)
+            nn.functional.pad(tensor, (0, 0, 0, head_padding))
+            for tensor in (q, k, v)
         )
 
     if ulysses_active and not ring_active and gate_compress is None:
