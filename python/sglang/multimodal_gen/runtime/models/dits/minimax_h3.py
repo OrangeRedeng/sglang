@@ -3066,7 +3066,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 raise
             # An unavailable NPU capture query cannot establish eager safety.
             return None
-        weights = [block.adaln_proj.linear.weight for block in self.blocks]
+        weights = [
+            tensor for block in self.blocks for tensor in block.adaln_proj.parameters()
+        ]
+        if self.time_embedder is not None:
+            weights.extend(self.time_embedder.parameters())
         version = (
             "gathered-v1",
             conditioning_weights_epoch(),
