@@ -449,7 +449,12 @@ def generate(config, directory):
         budget=DEVICE_BUDGET_BY_MODE[config["mode"]],
     )
     stitch_started = time.perf_counter()
-    if len(records) == 1 and records[0]["committed"] == records[0]["raw"]:
+    if (
+        len(records) == 1
+        and records[0]["committed"] == records[0]["raw"]
+        and tasks[0].commit_start == tasks[0].start
+        and tasks[0].sampled_frames == tasks[0].stop - tasks[0].start
+    ):
         output = directory / "output.mp4"
         shutil.copyfile(records[0]["raw"], output)
     elif config.get("stitch_raw", False):
