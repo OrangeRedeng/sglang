@@ -27,3 +27,7 @@ H3_NUM_GPUS=8 H3_TP_SIZE=2 H3_REPEATS=3 bash "$run" --inside "$PWD" B0 /new/arti
 Do not combine diagnostic samples with latency aggregates. Compare cold load/build, first request and warmed repeats separately; preserve slow samples. Require all-rank source/precision/NFE and AV quality, nonzero execution counters and a correlated trace for any concurrency claim. The 8-die configurations are a separate matched topology lane, not compared directly against 16 dies as a speedup.
 
 Remaining: real stage-group placement/transport integration where justified, HCCL contention and duplicate gather audit, request-scoped transfer-byte receipts, all-stream completion proof, supported NPU overlap implementation and matched A3 acceptance matrix. Hardware SKU/stack/checkpoint inventory unavailable locally. No E2E benefit or completed P04/A3 exit is claimed. A5 tuning remains deferred.
+
+## Corrective increment
+
+Opt-in NPU component prefetch uses existing memory manager streams and events. Separate stage placement still needs H3 encoder/DiT/VAE handoff ownership and subgroup rank mapping through existing worker interfaces. Static inspection only. No execution validation.
