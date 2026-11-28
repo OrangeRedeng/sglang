@@ -758,6 +758,10 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
 
     @torch.no_grad()
     def forward(self, batch: Req, server_args: ServerArgs) -> Req:
+        from ..latent_replay import maybe_replay
+
+        if maybe_replay(batch):
+            return batch
         with self._offload_for_torch_compile_warmup(batch):
             return self._forward_native(batch, server_args)
 

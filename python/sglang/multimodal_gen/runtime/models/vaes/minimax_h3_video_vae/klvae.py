@@ -442,7 +442,11 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             return []
         capacity = (tile_batch or len(local)) * int(local[0].shape[0])
         return forward_many(
-            local, forward=forward_fn, capacity=capacity, collector=cls_agg
+            local,
+            forward=forward_fn,
+            capacity=capacity,
+            collector=cls_agg,
+            observer=getattr(self, "_p02_observer", None),
         )
 
     def tiled_encode(self, x):
@@ -533,6 +537,25 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
         owners = self._decode_tile_owners(num_tiles, tile_world_size)
         tile_batch, _ = self._batch_caps()
+        receipt = getattr(self, "_p02_receipt", None)
+        if receipt is not None:
+            if len(receipt["windows"]) < 128:
+                receipt["windows"].append(
+                    dict(
+                        window_context=getattr(self, "_p02_window_context", None),
+                        latent_shape=list(z.shape),
+                        owners=owners,
+                        tile_rank=tile_rank,
+                        tile_world_size=tile_world_size,
+                        requested_batch=self.decoder_tile_batch,
+                        effective_cap=tile_batch,
+                        fallback_reason="exact quality gate"
+                        if tile_batch != self.decoder_tile_batch
+                        else None,
+                    )
+                )
+            else:
+                receipt["dropped_windows"] += 1
         if self.training and self.decoder.mask_enabled:
             tile_batch = 1
         decoded_tasks = self._run_tile_tasks(
@@ -721,6 +744,10 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
     def _iter_decoded_windows(self, z, head, tail, count):
         _, window_batch = self._batch_caps()
+        if z.device.type == "npu" and window_batch != 1:
+            raise RuntimeError(
+                "P02 temporal window batching is blocked pending causal/halo parity"
+            )
         return decode_windows(
             self, z, head=head, tail=tail, count=count, window_limit=window_batch
         )

@@ -1,0 +1,96 @@
+{
+  "schema": "h3.phase4.p01_sources.v1",
+  "date": "2026-11-29",
+  "archive_pins": {
+    "R01": {
+      "branch": "feat/minimax-h3-r01-merged-baseline",
+      "archive_published_sha": "1982bffa19349da9235000bff830be42c5550c86",
+      "remote_verified_before_work": true
+    },
+    "R02": {
+      "branch": "feat/minimax-h3-r02-selective-quant",
+      "archive_published_sha": "9f839de0da85dee87066a77e3b0b2c1a0d488869",
+      "remote_verified_before_work": true
+    },
+    "R03": {
+      "branch": "feat/minimax-h3-r03-seam-windowing",
+      "archive_published_sha": "3608b0d3442787dfa19efb34295572e952d6a754",
+      "remote_verified_before_work": true
+    },
+    "R04": {
+      "branch": "feat/minimax-h3-r04-dispatch-memory",
+      "archive_published_sha": "316ebbcef2443de4f725d6165e6f1b3e9e954aae",
+      "remote_verified_before_work": true
+    },
+    "R05": {
+      "branch": "feat/minimax-h3-r05-53105-port-overlap",
+      "archive_published_sha": "98af1f430d6ee4634657ce5805e2d66f9c195f72",
+      "remote_verified_before_work": true
+    },
+    "R06": {
+      "branch": "feat/minimax-h3-r06-vae-graph-pipeline",
+      "archive_published_sha": "1d4f2b618150544aabe74cbb1f0306b8d00d5bd4",
+      "remote_verified_before_work": true
+    },
+    "R07": {
+      "branch": "feat/minimax-h3-r07-dist-av-workers",
+      "archive_published_sha": "36d129a1879576bde321789e87a92ea92b6ebcdd",
+      "remote_verified_before_work": true
+    },
+    "R08": {
+      "branch": "feat/minimax-h3-r08-attention-cache-recovery",
+      "archive_published_sha": "44a9c167de370f66bf6a1efb527abe6b8d12304e",
+      "remote_verified_before_work": true
+    },
+    "R09": {
+      "branch": "feat/minimax-h3-r09-campaign-supervision",
+      "archive_published_sha": "82dcc2246162528d8cfd2fc99e98ed316bdc8681",
+      "remote_verified_before_work": true
+    }
+  },
+  "published_changes": {
+    "P01_R01": {
+      "branch": "feat/minimax-h3-p01-r01-contracts",
+      "sha": "ecdeaf18178fcbb921286bc16a1ef7ccc566bdce",
+      "remote_verified": true,
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Phase4_Handoffs/sglang-h3-p01-r01"
+    },
+    "P01_R04": {
+      "branch": "feat/minimax-h3-p01-r04-runtime",
+      "sha": "64d89bdb1dc0abf3c9fd5081a51b604c07eca99e",
+      "remote_verified": true,
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Phase4_Handoffs/sglang-h3-p01-r04"
+    },
+    "R05_REPLACEMENT": {
+      "branch": "feat/minimax-h3-r05-53105-port-overlap",
+      "sha": "3eb13eac909662f3ff9182e9340e5002c2b20b5b",
+      "remote_verified": true,
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Round2_Handoffs/sglang-h3-r05"
+    },
+    "R06_REPLACEMENT": {
+      "branch": "feat/minimax-h3-r06-vae-graph-pipeline",
+      "sha": "3c242fd96a3aefa03a3327eb8724d938e7410f33",
+      "remote_verified": true,
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Round2_Handoffs/sglang-h3-r06"
+    },
+    "R09_REPLACEMENT": {
+      "branch": "feat/minimax-h3-r09-campaign-supervision",
+      "sha": "d2a56ae7456aea4f3e1410b0c3b3613ff70d070b",
+      "remote_verified": true,
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Round2_Handoffs/sglang-h3-r09"
+    }
+  },
+  "original_phase3_recovery": "BLOCKED: no A3 workspace, absent local objects, remote object fetch rejected; replacements reconstructed from supplied text",
+  "validation": "Host suites ran before stop-testing instruction; final late edits not fully retested. No hardware campaign.",
+  "campaign_manifest_changed": false,
+  "p02": {
+    "branch": "feat/minimax-h3-p02-vae-correctness",
+    "base": "3c242fd96a3aefa03a3327eb8724d938e7410f33",
+    "shared_source_commit": "ecdeaf18178fcbb921286bc16a1ef7ccc566bdce",
+    "latent_replay_sha256": "6ddd369a466d2bbc3d3a299087742c4406af973056bd462bcd19df37ee5ea360",
+    "shared_source_sha256": "91346187863b25d94e83d405a7a6d42b109fd9a6c1701cc9c2dafa099ca5cef4",
+    "shared_source_change": "formatting only",
+    "tests_run": false,
+    "hardware_run": false
+  }
+}

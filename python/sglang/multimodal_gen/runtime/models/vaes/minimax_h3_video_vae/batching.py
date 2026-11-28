@@ -29,7 +29,9 @@ def partitions(
         start = stop
 
 
-def forward_many(values, *, forward: Callable, capacity: int, collector=None):
+def forward_many(
+    values, *, forward: Callable, capacity: int, collector=None, observer=None
+):
     """Run complete samples; collect class tokens for single-tile encoder calls."""
     outputs = []
     for start, stop in partitions(values, capacity=capacity):
@@ -37,6 +39,23 @@ def forward_many(values, *, forward: Callable, capacity: int, collector=None):
         batch = int(group[0].shape[0])
         x = group[0] if len(group) == 1 else torch.cat(group, dim=0)
         y = forward(x)
+        if observer is not None:
+            observer(
+                dict(
+                    tile_count=len(group),
+                    sample_batch=int(x.shape[0]),
+                    input_shape=list(x.shape),
+                    input_stride=list(x.stride()),
+                    input_dtype=str(x.dtype),
+                    output_shape=list(y.shape),
+                    padding="none; adjacent equal shapes only",
+                    fallback_reason=(
+                        "remaining local tiles or shape boundary"
+                        if len(group) * batch < capacity
+                        else None
+                    ),
+                )
+            )
         if y.shape[0] != len(group) * batch:
             raise RuntimeError("Batched VAE changed the leading sample dimension")
         if collector is not None:
@@ -66,6 +85,15 @@ def decode_windows(
     for start, stop in partitions(windows, capacity=limit * int(z.shape[0])):
         group = windows[start:stop]
         value = group[0] if len(group) == 1 else torch.cat(group, dim=0)
+        if getattr(vae, "_p02_receipt", None) is not None:
+            vae._p02_window_context = dict(
+                first_window=start,
+                stop_window=stop,
+                temporal_start=start * vae.tokens_chunk_size,
+                token_overlap=vae.token_overlap,
+                head_padding=head is not None and start == 0,
+                tail_padding=tail is not None and stop == count,
+            )
         output = vae._adaptive_decode(value)
         batch = int(group[0].shape[0])
         if output.shape[0] != len(group) * batch:

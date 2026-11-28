@@ -102,7 +102,8 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
         self._tile_graph_cache = None
         if current_platform.is_npu() and npu_graph_api_available():
             self._tile_graph_cache = TileDecodeGraphCache(
-                revision=lambda: (self._graph_epoch, self._decode_dtype_cache_tag)
+                revision=lambda: (self._graph_epoch, self._decode_dtype_cache_tag),
+                state_refs=lambda: getattr(self.decoder, "_rotary_pos_emb_cache", None),
             )
             if self._tile_graph_cache.enabled:
                 logger.info(
@@ -134,6 +135,14 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
         # unwrapped forward.
         cache = self._tile_graph_cache
         if (
+            forward_fn == self.decode
+            and os.getenv("SGLANG_H3_VAE_GRAPH_BISECT_DIR")
+            and tile_indices
+        ):
+            from .minimax_h3_vae_graph_bisect import maybe_bisect
+
+            maybe_bisect(self, tiles[tile_indices[0]].contiguous())
+        if (
             cache is not None
             and cache.enabled
             and not self.training
@@ -145,6 +154,33 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
         return super()._run_tile_tasks(
             tiles, tile_indices, forward_fn, cls_agg, tile_batch=tile_batch
         )
+
+    def begin_p02_receipt(self, request_id):
+        self._p02_window_context = None
+        self._p02_receipt = dict(
+            schema="h3.vae_execution.v1",
+            request_id=request_id,
+            windows=[],
+            groups=[],
+            dropped_windows=0,
+            dropped_groups=0,
+            graph_diagnostic=os.getenv("SGLANG_H3_VAE_NPU_GRAPH") == "1",
+        )
+
+        def observe(group):
+            if len(self._p02_receipt["groups"]) < 512:
+                self._p02_receipt["groups"].append(group)
+            else:
+                self._p02_receipt["dropped_groups"] += 1
+
+        self._p02_observer = observe
+
+    def end_p02_receipt(self):
+        receipt = getattr(self, "_p02_receipt", None)
+        self._p02_receipt = None
+        self._p02_observer = None
+        self._p02_window_context = None
+        return receipt
 
     def prepare_decoder_autocast_weights(self, dtype) -> int:
         stale = self.decoder.prepare_autocast_linear_weights(dtype)
@@ -216,6 +252,9 @@ class MiniMaxH3ImageVAE(MiniMaxH3VideoVAE):
         if stale:
             self.post_quant_conv.to(dtype)
             self.decoder.to(dtype)
+            self._graph_epoch += 1
+            if self._tile_graph_cache is not None:
+                self._tile_graph_cache.clear(reason="image decoder weights recast")
         return stale
 
     @torch.no_grad()

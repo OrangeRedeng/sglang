@@ -476,6 +476,12 @@ class MiniMaxH3DecodingStage(DecodingStage):
         override = os.getenv("SGLANG_H3_VAE_AV_OVERLAP")
         if override not in (None, "0", "1"):
             raise ValueError("SGLANG_H3_VAE_AV_OVERLAP must be 0 or 1")
+        if current_platform.is_npu() and os.getenv("SGLANG_H3_VAE_NPU_GRAPH") == "1":
+            if override == "1":
+                raise ValueError(
+                    "P02 graph + AV overlap is blocked until independent device parity acceptance"
+                )
+            return False
         return (
             override != "0"
             and (current_platform.is_cuda() or current_platform.is_npu())
@@ -663,6 +669,9 @@ class MiniMaxH3DecodingStage(DecodingStage):
         if self.audio_vae is None:
             return self._decode_image(batch, server_args)
         _minimax_h3_decoder_task(batch)
+        from ..latent_replay import prepare_decode
+
+        prepare_decode(batch, self, server_args)
         visual_latent = _required_tensor(batch.latents, "batch.latents")
         audio_latent = _required_tensor(batch.audio_latents, "batch.audio_latents")
         if visual_latent.ndim != 5:
@@ -788,12 +797,106 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         audit = (
                             os.getenv("SGLANG_H3_VAE_AV_OVERLAP") is not None
                             or os.getenv("SGLANG_H3_VAE_NPU_GRAPH") == "1"
+                            or os.getenv("SGLANG_H3_VAE_EXECUTION_DIR") is not None
+                            or os.getenv("SGLANG_H3_VAE_TILE_BATCH") is not None
                         )
                         cache = getattr(selected_video_vae, "_tile_graph_cache", None)
                         before = (
                             cache.stats.as_dict() if audit and cache is not None else {}
                         )
-                        decoded = video_decode(visual_decode_latent, **decode_kwargs)
+                        fallback_before = (
+                            dict(cache.stats.fallback_reasons)
+                            if cache is not None
+                            else {}
+                        )
+                        capture_start = (
+                            len(cache.stats.capture_records) if cache is not None else 0
+                        )
+                        receipt = None
+                        if audit and hasattr(selected_video_vae, "begin_p02_receipt"):
+                            selected_video_vae.begin_p02_receipt(batch.request_id)
+                        decode_error = None
+                        try:
+                            decoded = video_decode(
+                                visual_decode_latent, **decode_kwargs
+                            )
+                        except BaseException as error:
+                            decode_error = dict(
+                                type=type(error).__name__, message=str(error)
+                            )
+                            raise
+                        finally:
+                            if audit and hasattr(selected_video_vae, "end_p02_receipt"):
+                                receipt = selected_video_vae.end_p02_receipt()
+                            if receipt is not None:
+                                from pathlib import Path
+
+                                receipt["decode_error"] = decode_error
+                                receipt["rank"] = (
+                                    torch.distributed.get_rank()
+                                    if torch.distributed.is_initialized()
+                                    else 0
+                                )
+                                receipt["audio_owner_replica_rank"] = 0
+                                receipt["audio_side_stream"] = audio_job is not None
+                                receipt["graph_api_available"] = cache is not None
+                                receipt["graph_counters"] = (
+                                    {
+                                        name: value - before.get(name, 0)
+                                        for name, value in cache.stats.as_dict().items()
+                                        if name != "entries"
+                                    }
+                                    if cache is not None
+                                    else {}
+                                )
+                                receipt["graph_fallback_reasons"] = (
+                                    {
+                                        name: count - fallback_before.get(name, 0)
+                                        for name, count in cache.stats.fallback_reasons.items()
+                                        if count != fallback_before.get(name, 0)
+                                    }
+                                    if cache is not None
+                                    else {
+                                        "cache unavailable or disabled": len(
+                                            receipt["groups"]
+                                        )
+                                    }
+                                )
+                                receipt["graph_capture_records"] = (
+                                    list(cache.stats.capture_records[capture_start:])
+                                    if cache is not None
+                                    else []
+                                )
+                                receipt["graph_entries"] = (
+                                    len(cache._entries) if cache is not None else 0
+                                )
+                                receipt["eager_group_calls"] = (
+                                    receipt["graph_counters"].get("eager_calls", 0)
+                                    if cache is not None and cache.enabled
+                                    else len(receipt["groups"])
+                                )
+                                receipt["parity_reference_forwards"] = receipt[
+                                    "graph_counters"
+                                ].get("parity_checks", 0)
+                                receipt["coverage_complete"] = not (
+                                    receipt["dropped_windows"]
+                                    or receipt["dropped_groups"]
+                                )
+                                directory = os.getenv("SGLANG_H3_VAE_EXECUTION_DIR")
+                                if directory:
+                                    import hashlib
+
+                                    root = Path(directory)
+                                    root.mkdir(parents=True, exist_ok=True)
+                                    token = hashlib.sha256(
+                                        batch.request_id.encode()
+                                    ).hexdigest()[:24]
+                                    target = (
+                                        root / f"{token}.rank-{receipt['rank']}.json"
+                                    )
+                                    with target.open("x") as f:
+                                        json.dump(receipt, f, indent=2)
+                                logger.info("H3 P02 execution %s", json.dumps(receipt))
                         if audit:
                             after = cache.stats.as_dict() if cache is not None else {}
                             counters = {
@@ -836,6 +939,38 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         output_audio_waveform = finish_audio(
                             audio_waveform, audio_sample_rate
                         )
+                    if os.getenv("SGLANG_H3_VAE_RAW_DIR"):
+                        import hashlib
+                        from pathlib import Path
+                        from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_vae_graph_bisect import (
+                            raw_receipt,
+                        )
+
+                        root = Path(os.environ["SGLANG_H3_VAE_RAW_DIR"])
+                        root.mkdir(parents=True, exist_ok=True)
+                        rank = (
+                            torch.distributed.get_rank()
+                            if torch.distributed.is_initialized()
+                            else 0
+                        )
+                        token = hashlib.sha256(batch.request_id.encode()).hexdigest()[
+                            :24
+                        ]
+                        target = root / f"{token}.rank-{rank}.json"
+                        with target.open("x") as f:
+                            json.dump(
+                                dict(
+                                    schema="h3.vae_raw.v1",
+                                    request_id=batch.request_id,
+                                    diagnostic=True,
+                                    video=raw_receipt(decoded),
+                                    pcm=raw_receipt(output_audio_waveform),
+                                    sample_rate=audio_sample_rate,
+                                    stage="gathered/blended video before finish normalization and encoding; finalized PCM",
+                                ),
+                                f,
+                                indent=2,
+                            )
                     if stream is not None:
                         output_file_paths = stream.finish()
                 except BaseException:

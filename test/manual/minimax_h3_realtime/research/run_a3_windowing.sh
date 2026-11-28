@@ -14,6 +14,9 @@ if [[ ${1:-} != --inside ]]; then
     command -v docker >/dev/null || { echo "Run this on the A3 Docker host." >&2; exit 1; }
     env_args=()
     for key in H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
+        SGLANG_H3_LATENT_IDENTITY SGLANG_H3_LATENT_EXPORT SGLANG_H3_LATENT_REPLAY \
+        SGLANG_H3_VAE_NPU_GRAPH SGLANG_H3_VAE_TILE_BATCH SGLANG_H3_VAE_AV_OVERLAP \
+        SGLANG_H3_VAE_GRAPH_BISECT_DIR SGLANG_H3_VAE_GRAPH_BISECT_PATHS SGLANG_H3_VAE_EXECUTION_DIR SGLANG_H3_VAE_RAW_DIR \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO \
@@ -310,8 +313,13 @@ git_state = dict(
 )
 comparison = dict(
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
-    precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
+    precision="bf16", diagnostic=(any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY", "SGLANG_H3_COUNT_BLOCKS", "SGLANG_H3_VAE_NPU_GRAPH"))
+                or any(os.getenv(key) for key in ("SGLANG_H3_LATENT_EXPORT", "SGLANG_H3_LATENT_REPLAY", "SGLANG_H3_VAE_RAW_DIR", "SGLANG_H3_VAE_GRAPH_BISECT_DIR"))),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
+    vae_graph=os.getenv("SGLANG_H3_VAE_NPU_GRAPH", "0"),
+    vae_tile_batch=os.getenv("SGLANG_H3_VAE_TILE_BATCH"),
+    vae_av_overlap=os.getenv("SGLANG_H3_VAE_AV_OVERLAP"),
+    latent_replay=os.getenv("SGLANG_H3_LATENT_REPLAY"),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     attention_config=os.getenv("H3_ATTENTION_CONFIG"),
