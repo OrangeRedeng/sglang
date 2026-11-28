@@ -16,6 +16,7 @@ from sglang.multimodal_gen.configs.sample.sampling_params import (
 from sglang.multimodal_gen.runtime.disaggregation.roles import RoleType
 from sglang.multimodal_gen.runtime.distributed import (
     get_decode_parallel_group_coordinator,
+    get_decode_parallel_rank,
     get_decode_parallel_world_size,
     get_replica_group,
     model_parallel_is_initialized,
@@ -763,11 +764,24 @@ class MiniMaxH3DecodingStage(DecodingStage):
                 server_args.disable_autocast,
                 enabled=visual_autocast_enabled,
             ):
-                video_decode = self._get_vae_decode_fn(
-                    selected_video_vae,
-                    server_args,
-                    decode_fn=selected_video_vae.decode_base,
+                output_owner = not (
+                    model_parallel_is_initialized()
+                    and get_decode_parallel_world_size() > 1
+                    and get_decode_parallel_rank() != 0
                 )
+                if output_owner:
+                    video_decode = self._get_vae_decode_fn(
+                        selected_video_vae,
+                        server_args,
+                        decode_fn=selected_video_vae.decode_base,
+                    )
+                else:
+                    # The owner-only decode returns an uninitialized
+                    # placeholder here; every byte-reading consumer below is
+                    # guarded by ``output_owner``.
+                    video_decode = functools.partial(
+                        selected_video_vae.decode_base, owner_only=True
+                    )
                 finish_frames = functools.partial(
                     self._finish_visual_frames,
                     batch,
@@ -992,13 +1006,21 @@ class MiniMaxH3DecodingStage(DecodingStage):
                     with maybe_record_function(
                         "h3_vae_video_finish", enabled=trace_npu
                     ):
-                        visual_frames = finish_frames(decoded, runtime_owned=True)
+                        visual_frames = (
+                            finish_frames(decoded, runtime_owned=True)
+                            if output_owner
+                            else decoded
+                        )
                 del decoded
 
         if visual_frames is not None:
-            visual_frames = server_args.pipeline_config.post_decoding(
-                visual_frames, server_args
-            )
+            if output_owner:
+                visual_frames = server_args.pipeline_config.post_decoding(
+                    visual_frames, server_args
+                )
+            # Non-owner placeholders keep their assembled geometry for
+            # downstream shape validation; their bytes are never read or
+            # post-processed, and only the owner's output is saved.
         return OutputBatch(
             output=visual_frames,
             output_file_paths=output_file_paths,

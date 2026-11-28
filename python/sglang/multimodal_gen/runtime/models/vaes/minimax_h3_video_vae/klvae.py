@@ -374,9 +374,21 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             spec = self._decoded_tile_specs[key] = (tuple(decoded.shape), decoded.dtype)
         return tile.new_empty(spec[0], dtype=spec[1])
 
-    def _all_gather_tiled_results(self, tasks, owners, like=None):
+    @staticmethod
+    def _output_owner_rank() -> int:
+        """The tile-parallel rank that materializes the assembled output."""
+        return 0
+
+    def _gather_tiled_results(self, tasks, owners, like=None, *, owner_only=False):
         """Every tile's decode, gathered from its owner. ``like()`` gives an
-        empty decoded tile for a rank that owns none (``_decoded_tile_like``)."""
+        empty decoded tile for a rank that owns none (``_decoded_tile_like``).
+
+        With ``owner_only`` only the output owner rank receives tiles: other
+        ranks send their contribution through a root gather and return
+        ``None`` instead of reconstructing the full output they would
+        discard. Callers must treat ``None`` as "not the output owner" and
+        skip assembly and finishing on those ranks.
+        """
         tile_rank, tile_world_size = get_tile_parallel_state()
 
         if not tasks and like is None:
@@ -405,6 +417,23 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         # known. Pad only the leading task dimension and use a single
         # equal-shape all-gather; the previous path paid for a barrier, a shape
         # all-gather, and then a padded data all-gather per temporal clip.
+        if owner_only:
+            owner = self._output_owner_rank()
+            # The coordinator's gather concatenates every rank's chunk on the
+            # destination and returns None elsewhere: non-owners send their
+            # contribution and receive nothing to assemble or finish.
+            gathered = get_decode_parallel_group_coordinator().gather(stacked, dst=owner)
+            if tile_rank != owner:
+                return None
+            taken = [0] * tile_world_size
+            results = []
+            for owner_rank in owners:
+                results.append(
+                    gathered[owner_rank * max_tasks + taken[owner_rank]]
+                )
+                taken[owner_rank] += 1
+            return results
+
         gathered = get_decode_parallel_group_coordinator().all_gather(
             stacked, separate_tensors=True
         )
@@ -415,6 +444,30 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             results.append(gathered[owner][taken[owner]])
             taken[owner] += 1
         return results
+
+    def _all_gather_tiled_results(self, tasks, owners, like=None):
+        return self._gather_tiled_results(tasks, owners, like, owner_only=False)
+
+    def _non_owner_output_like(self, z, tasks, y_idx, y_len, x_idx, x_len):
+        """A correctly shaped, uninitialized output view for a tile-parallel
+        rank that skipped the owner-only gather. Shape follows the assembled
+        tile grid; sample/channel/temporal extents come from this rank's own
+        tiles so no decode or gather is spent on discarded bytes."""
+        if tasks:
+            sample = tasks[0]
+        else:
+            # Latent extent matching one decoder tile, for the tile spec the
+            # owner's decode would have produced; placeholder bytes are never
+            # read on this rank.
+            latent_tile = max(1, self.decoder_tile_size // self.vae_ratio)
+            sample = self._decoded_tile_like(z[..., :latent_tile, :latent_tile])
+        height = y_idx[-1] + y_len[-1]
+        width = x_idx[-1] + x_len[-1]
+        return z.new_empty(
+            (sample.shape[0], sample.shape[1], sample.shape[2], height, width),
+            dtype=sample.dtype,
+            device=z.device,
+        )
 
     def _local_tile_indices(self, owners, tile_rank):
         return [index for index, owner in enumerate(owners) if owner == tile_rank]
@@ -504,7 +557,7 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
         return z
 
-    def tiled_decode(self, z):
+    def tiled_decode(self, z, owner_only=False):
         if self.parallel_tiling:  # Fast online decoding for large videos
             tile_rank, tile_world_size = get_tile_parallel_state()
         else:
@@ -565,14 +618,24 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             tile_batch=tile_batch,
         )
 
+        owner_only = owner_only and tile_world_size > 1
         if tile_world_size > 1:
-            all_decoded = self._all_gather_tiled_results(
+            all_decoded = self._gather_tiled_results(
                 decoded_tasks,
                 owners,
                 functools.partial(self._decoded_tile_like, z_tiles[0]),
+                owner_only=owner_only,
             )
         else:
             all_decoded = decoded_tasks
+
+        if all_decoded is None:
+            # Non-owner ranks do not reconstruct output they would discard.
+            # The placeholder carries the assembled geometry so caller-side
+            # metadata validation stays meaningful; its bytes are never read.
+            return self._non_owner_output_like(
+                z, decoded_tasks, y_idx, y_len, x_idx, x_len
+            )
 
         rows = [[None for _ in range(j_max)] for _ in range(i_max)]
         for idx, decoded in enumerate(all_decoded):
@@ -992,8 +1055,16 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             on_frames(dec)
         return dec
 
-    def decode_base(self, z, frame_num=None, process_image=False, on_frames=None):
-        """``on_frames`` receives every output frame once, in order, as soon as it is final."""
+    def decode_base(
+        self, z, frame_num=None, process_image=False, on_frames=None, owner_only=False
+    ):
+        """``on_frames`` receives every output frame once, in order, as soon as it is final.
+
+        ``owner_only`` lets tile-parallel non-owner ranks skip the output
+        gather and assembly; they receive an uninitialized placeholder whose
+        bytes the caller must never read (the replicated stage materializes
+        and saves the final output on the owner rank only).
+        """
         if on_frames is not None and (
             process_image or not self.use_3d_conv or frame_num is not None
         ):
@@ -1002,7 +1073,7 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             if not self.use_3d_conv and z.ndim == 5:
                 z = z.squeeze(2)
 
-            recon = self._adaptive_decode(z)
+            recon = self._adaptive_decode(z, owner_only=owner_only)
         else:
             recon = self.decode_temporal(z, on_frames=on_frames)
 
