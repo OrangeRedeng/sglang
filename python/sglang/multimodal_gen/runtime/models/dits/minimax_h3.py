@@ -1239,7 +1239,7 @@ def _minimax_h3_laser_head_padding(
             moduli.append(ulysses_size * align)
     joint = 1
     for modulus in moduli:
-        joint = joint * modulus // gcd(joint, modulus)
+        joint = joint * modulus // math.gcd(joint, modulus)
     if joint <= 1 or local_heads % joint == 0:
         return 0
     return (-local_heads) % joint
