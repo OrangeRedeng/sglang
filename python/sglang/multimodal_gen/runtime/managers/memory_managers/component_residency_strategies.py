@@ -5,6 +5,8 @@ from __future__ import annotations
 from itertools import chain
 from typing import TYPE_CHECKING
 
+import os
+
 import torch
 import torch.nn as nn
 from torch.distributed.fsdp import FSDPModule
@@ -258,9 +260,13 @@ class ComponentOffloadStrategy(ComponentResidencyStrategy):
         state: ResidencyState,
     ) -> None:
         ready_event = self._ready_events.get(use.component_name)
-        if ready_event is None or not current_platform.is_cuda():
+        if ready_event is None:
             return
-        torch.get_device_module().current_stream().wait_event(ready_event)
+        stream = torch.get_device_module().current_stream()
+        stream.wait_event(ready_event)
+        for tensor in (*module.parameters(), *module.buffers()):
+            if tensor.device.type in ("cuda", "npu"):
+                tensor.record_stream(stream)
 
     def prefetch_for_use(
         self,
@@ -270,7 +276,13 @@ class ComponentOffloadStrategy(ComponentResidencyStrategy):
     ) -> bool:
         if current_platform.is_xpu() and not _prefetch_fits_device_memory(module, use):
             return False
-        if not current_platform.is_cuda():
+        npu_async = (
+            current_platform.is_npu()
+            and os.getenv("SGLANG_H3_COMPONENT_PREFETCH") == "1"
+        )
+        if npu_async and not _prefetch_fits_device_memory(module, use):
+            return False
+        if not (current_platform.is_cuda() or npu_async):
             self.prepare_for_use(module, use, state)
             return True
         if _module_ready_on_local_device(module, dtype=use.target_dtype):
@@ -279,6 +291,7 @@ class ComponentOffloadStrategy(ComponentResidencyStrategy):
             self._prefetch_stream = torch.get_device_module().Stream(
                 device=get_local_torch_device()
             )
+        self._prefetch_stream.wait_stream(torch.get_device_module().current_stream())
         with torch.get_device_module().stream(self._prefetch_stream):
             self._load_component(module, use)
             event = torch.get_device_module().Event()
