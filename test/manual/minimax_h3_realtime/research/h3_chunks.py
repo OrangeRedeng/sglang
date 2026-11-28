@@ -39,6 +39,27 @@ def plan(config):
     total = max(5, total + (5 - total) % 17)
     window = config.get("window_frames", 124)
     overlap = config.get("overlap_frames", 1)
+    requested_chunks = config.get("chunks")
+    if requested_chunks is not None:
+        if type(requested_chunks) is not int or requested_chunks not in (1, 2, 3, 6):
+            raise ValueError("chunks must be 1, 2, 3 or diagnostic 6")
+        if "window_frames" in config:
+            raise ValueError("Choose chunks or window_frames, not both")
+        candidates = []
+        for candidate in range(107, 363):
+            if candidate <= overlap or (candidate - 5) % 17:
+                continue
+            proposed = windows(
+                total, candidate, overlap, sequential=mode == "continuation"
+            )
+            if len(proposed) == requested_chunks:
+                cost = sum(max(107, task.sampled_frames) for task in proposed)
+                candidates.append((cost, -candidate, candidate))
+        if not candidates:
+            raise ValueError(
+                "Requested chunk count cannot represent this native geometry"
+            )
+        window = min(candidates)[2]
     if not 107 <= window <= 362:
         raise ValueError("Native H3 requests require 4–15 seconds per window")
     if mode == "continuation" and overlap < 1:
@@ -315,6 +336,7 @@ def generate(config, directory):
     started = time.perf_counter()
 
     def adapter(task, group, dependencies, cancelled):
+        chunk_started = time.perf_counter()
         conditions = []
         if config["mode"] == "continuation" and task.index:
             previous = dependencies[task.index - 1]
@@ -335,8 +357,11 @@ def generate(config, directory):
         request = payload(config, task, conditions)
         save(directory / f"request-{task.index:04d}.json", request)
         raw = directory / f"raw-{task.index:04d}.mp4"
+        preparation_s = time.perf_counter() - chunk_started
         begin = time.perf_counter()
         response = clients[group].generate(request, raw, cancelled)
+        request_s = time.perf_counter() - begin
+        request_timing = dict(clients[group].last_timing)
         observed = probe_media(raw)
         if [observed["width"], observed["height"]] != config.get(
             "expected_canvas", [1344, 768]
@@ -344,14 +369,26 @@ def generate(config, directory):
             raise ValueError("Conditioning changed the requested output canvas")
         if observed["fps"] != 24 or observed["frames"] != task.sampled_frames:
             raise ValueError("Server output violates requested native frame geometry")
-        committed = directory / f"committed-{task.index:04d}.mkv"
-        trim_chunk(raw, task, committed, timeout)
+        trim_started = time.perf_counter()
+        if len(tasks) == 1 and task.sampled_frames == task.stop - task.start:
+            committed = raw
+        else:
+            committed = directory / f"committed-{task.index:04d}.mkv"
+            trim_chunk(raw, task, committed, timeout)
+        trim_s = time.perf_counter() - trim_started
         record = dict(
             window=asdict(task),
             devices=list(group),
             response=response,
             media=observed,
-            elapsed_s=time.perf_counter() - begin,
+            elapsed_s=time.perf_counter() - chunk_started,
+            preparation_s=preparation_s,
+            request_s=request_s,
+            request_timing=request_timing,
+            trim_s=trim_s,
+            playable_at_s=time.perf_counter() - started,
+            global_committed_start=task.commit_start,
+            global_stop=task.stop,
             raw=str(raw),
             committed=str(committed),
             seed=request["seed"],
@@ -365,9 +402,15 @@ def generate(config, directory):
         adapter,
         budget=DEVICE_BUDGET_BY_MODE[config["mode"]],
     )
-    output = concatenate(
-        [Path(record["committed"]) for record in records], directory, timeout
-    )
+    stitch_started = time.perf_counter()
+    if len(records) == 1 and records[0]["committed"] == records[0]["raw"]:
+        output = directory / "output.mp4"
+        shutil.copyfile(records[0]["raw"], output)
+    else:
+        output = concatenate(
+            [Path(record["committed"]) for record in records], directory, timeout
+        )
+    stitch_s = time.perf_counter() - stitch_started
     observed = probe_media(output)
     if observed["frames"] != tasks[-1].stop or observed["fps"] != 24:
         raise ValueError("Muxed output lost or duplicated committed frames")
@@ -384,6 +427,11 @@ def generate(config, directory):
         mode=config["mode"],
         output_path=str(output),
         client_e2e_s=elapsed,
+        timing_boundary="after endpoint identity preflight through complete local MP4 and metadata verification",
+        first_playable_chunk_s=min(record["playable_at_s"] for record in records),
+        stitch_s=stitch_s,
+        diagnostic=config.get("chunks") == 6,
+        conditioning_reuse="existing server-native cache only; endpoint/image dependencies unchanged",
         rtf=elapsed / observed["duration_s"],
         media=observed,
         requested_steps_per_chunk=4,

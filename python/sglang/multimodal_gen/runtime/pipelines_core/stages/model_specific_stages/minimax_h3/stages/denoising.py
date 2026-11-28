@@ -1342,6 +1342,31 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     rollout_ctx=rollout_ctx,
                     renoise_generator=renoise_generator,
                 )
+                if os.getenv("SGLANG_H3_RESEARCH_FAMILY"):
+                    expected = (
+                        sum(
+                            1 if phase == "G" else len(windows.windows)
+                            for phase in window_policy
+                        )
+                        if window_policy is not None
+                        else num_steps
+                    )
+                    if updates != num_steps or evaluations != expected:
+                        raise RuntimeError(
+                            f"H3 execution contract: updates={updates}/{num_steps}, forwards={evaluations}/{expected}"
+                        )
+                    logger.info(
+                        "H3 P06 execution rank=%d request=%s scheduler_updates=%d expected_updates=%d dit_evaluations=%d expected_evaluations=%d policy=%s",
+                        get_world_rank(),
+                        batch.request_id,
+                        updates,
+                        num_steps,
+                        evaluations,
+                        expected,
+                        window_policy or "native",
+                        main_process_only=False,
+                        local_main_process_only=False,
+                    )
                 if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
                     if get_world_rank() == 0:
                         logger.info(
