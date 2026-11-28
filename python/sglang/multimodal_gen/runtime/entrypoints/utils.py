@@ -1483,7 +1483,7 @@ def save_outputs(
                         from .npu_frame_transfer import NpuFrameStream
 
                         materialized = MaterializedOutput(
-                            frames=NpuFrameStream(tensor), fps=fps, audio=waveform
+                            sample=tensor, frames=NpuFrameStream(tensor), fps=fps, audio=waveform
                         )
                         save_materialized_output(
                             materialized,
