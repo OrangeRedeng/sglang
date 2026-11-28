@@ -102,6 +102,7 @@ _SP_PAD_MASK_DISABLED = envs.SGLANG_DIFFUSION_DISABLE_SP_PAD_MASK
 PIPELINED_ATTENTION_BACKENDS = (
     AttentionBackendEnum.FA,
     AttentionBackendEnum.DYNAMIC_CUDNN_SDPA,
+    AttentionBackendEnum.LASER_ATTN,
 )
 
 
@@ -1679,11 +1680,11 @@ class USPAttention(nn.Module):
         groups = envs.SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS
         if (
             envs.SGLANG_DIFFUSION_FLASHINFER_ULYSSES
-            or not q.is_cuda
+            or q.device.type not in ("cuda", "npu")
             or groups in (0, 1)
             or self.backend not in PIPELINED_ATTENTION_BACKENDS
             or torch.compiler.is_compiling()
-            or torch.cuda.is_current_stream_capturing()
+            or (q.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
         ):
             return None
         # shapes the transport already turned down stay down (too short to

@@ -39,6 +39,7 @@ from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages.denoising import (
     DenoisingStage,
+    toggle_quality_fusions,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.constants import (
     MINIMAX_H3_HIGH_QUALITY_CACHE_DIT_PHASES,
@@ -552,6 +553,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
         self.stochastic_sampling = stochastic_sampling
         self._minimax_h3_quality = "exact"
         self._minimax_h3_cache_mode: str | None = None
+        self._mounted_fusion_quality: str | None = None
 
     def component_uses(
         self, server_args: ServerArgs, stage_name: str | None = None
@@ -757,7 +759,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
         )
 
     @torch.no_grad()
+    def _maybe_toggle_quality_fusions(self, batch: Req) -> None:
+        quality = getattr(getattr(batch, "sampling_params", None), "quality", None)
+        if quality is None or quality == self._mounted_fusion_quality:
+            return
+        toggle_quality_fusions([self.transformer], quality)
+        self._mounted_fusion_quality = quality
+
     def forward(self, batch: Req, server_args: ServerArgs) -> Req:
+        self._maybe_toggle_quality_fusions(batch)
         with self._offload_for_torch_compile_warmup(batch):
             return self._forward_native(batch, server_args)
 
