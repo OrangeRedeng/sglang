@@ -598,8 +598,23 @@ def initialize_model_parallel(
 
     global _VAE_DECODE
     assert _VAE_DECODE is None, "VAE decode parallel group is already initialized"
+    decode_groups = _get_vae_decode_group_ranks(rank_generator)
+    tile_parallel = os.getenv("SGLANG_H3_VAE_TILE_PARALLEL")
+    if tile_parallel is not None:
+        size = int(tile_parallel)
+        if size not in (1, 2, 4, 8) or any(
+            len(group) % size for group in decode_groups
+        ):
+            raise ValueError(
+                "H3 TileParallel must be 1/2/4/8 and divide each native decode group"
+            )
+        decode_groups = [
+            group[start : start + size]
+            for group in decode_groups
+            for start in range(0, len(group), size)
+        ]
     _VAE_DECODE = init_parallel_group_coordinator(
-        group_ranks=_get_vae_decode_group_ranks(rank_generator),
+        group_ranks=decode_groups,
         local_rank=get_world_group().local_rank,
         backend=backend,
         parallel_mode="vae_decode",
