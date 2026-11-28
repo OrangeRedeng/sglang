@@ -1178,27 +1178,44 @@ def _minimax_h3_laser_head_align() -> int:
     The wrapper contract (supported head *widths*, BNSD ``head_num``
     passthrough) imposes no head-count constraint; a vector-core alignment
     requirement lives in the compiled operator and is only knowable from the
-    installed A3 kernel inventory (Phase 5). Off by default: no padding is
-    added without an explicit requirement or a Ulysses divisibility need.
+    installed A3 kernel inventory (Phase 5). The value may carry an
+    application point: ``8`` or ``8:packed`` binds on the padded *packed*
+    head count (pre-redistribution, what this rank pads); ``8:redistributed``
+    binds on each Ulysses shard's post-exchange head count
+    (``padded / ulysses``); ``8:both`` enforces the stricter conjunction.
+    Default (no suffix) is ``packed``, which reproduces the published
+    topology matrix -- TP2/SP8 32, TP4/SP4 16, TP8/SP2 and TP8/SP1 8.
     """
     value = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN")
     if not value:
         return 1
+    fields = value.split(":")
     try:
-        align = int(value)
+        align = int(fields[0])
     except ValueError:
         return 1
     return align if align > 1 else 1
 
 
+def _minimax_h3_laser_head_align_point() -> str:
+    """Where the alignment requirement binds: ``packed`` (default),
+    ``redistributed`` or ``both``."""
+    value = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN")
+    point = value.split(":")[1] if value and ":" in value else "packed"
+    return point if point in ("packed", "redistributed", "both") else "packed"
+
+
 def _minimax_h3_laser_head_padding(
     local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
 ) -> int:
-    """Synthetic Laser heads this topology must add, derived from the actual
-    constraints: Ulysses needs equal head shards (local heads divisible by
-    the Ulysses size) and a configured kernel head alignment must hold even
-    without Ulysses (TP8/SP1: 7 -> 8 when the kernel requires 8-aligned
-    heads). Zero means run unpadded; checkpoint weight shapes never change.
+    """Synthetic Laser heads this topology must add, derived from the joint
+    divisibility requirement: Ulysses needs equal head shards (local heads
+    divisible by the Ulysses size), and a configured kernel head alignment
+    must hold at its binding point -- on the padded packed head count, on
+    each post-redistribution shard (``padded / ulysses``), or on both. One
+    minimal pad satisfies all active constraints, so the requirement is the
+    LCM of the constraint moduli, never a maximum of independent pads. Zero
+    means run unpadded; checkpoint weight shapes never change.
     """
     if (
         tp_size not in (1, 2, 4, 8)
@@ -1208,13 +1225,24 @@ def _minimax_h3_laser_head_padding(
         or not current_platform.is_npu()
     ):
         return 0
-    needed = 0
-    if ulysses_size > 1 and local_heads % ulysses_size:
-        needed = max(needed, (-local_heads) % ulysses_size)
+    moduli = []
+    if ulysses_size > 1:
+        moduli.append(ulysses_size)
     align = _minimax_h3_laser_head_align()
-    if align > 1 and local_heads % align:
-        needed = max(needed, (-local_heads) % align)
-    return needed
+    if align > 1:
+        point = _minimax_h3_laser_head_align_point()
+        if point in ("packed", "both"):
+            moduli.append(align)
+        if point in ("redistributed", "both"):
+            # post-exchange shard count must align: padded/ulysses % align
+            # == 0 exactly when padded % (ulysses * align) == 0.
+            moduli.append(ulysses_size * align)
+    joint = 1
+    for modulus in moduli:
+        joint = joint * modulus // gcd(joint, modulus)
+    if joint <= 1 or local_heads % joint == 0:
+        return 0
+    return (-local_heads) % joint
 
 
 def _minimax_h3_laser_sp8_padding(
