@@ -17,6 +17,7 @@ if [[ ${1:-} != --inside ]]; then
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
+        H3_SP_SIZE H3_RING_SIZE SGLANG_H3_LASER_SP8_PAD_HEADS \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=(-e "$key")
@@ -51,8 +52,6 @@ devices=${H3_NUM_GPUS:-8}
 sp=4
 ring=1
 attention=laser_attn
-# Laser head padding controls (generalized); forward through docker below.
-export SGLANG_H3_LASER_SP8_PAD_HEADS="${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
 case "$devices" in
     8) ;;
     16) sp=8; ring=2; attention=fa ;;
@@ -62,37 +61,9 @@ case "$devices" in
         ;;
     *) echo "H3_NUM_GPUS must be 1, 2, 4, 8 or 16." >&2; exit 2 ;;
 esac
-# Explicit SP (and ring) overrides make every Laser matrix row reachable,
-# e.g. TP1/SP8 = 8 devices + H3_SP_SIZE=8, TP4/SP4 = 16 + H3_SP_SIZE=4,
-# TP8/SP2 = 16 + H3_SP_SIZE=2, TP8/SP1 = 8 + H3_SP_SIZE=1.
-if [[ -v H3_SP_SIZE ]]; then
-    if [[ "$H3_SP_SIZE" =~ ^[0-9]+$ ]] && (( H3_SP_SIZE >= 1 )) \
-        && (( devices % H3_SP_SIZE == 0 )); then
-        sp=$H3_SP_SIZE
-        ring=1
-        [[ "$devices" == 16 ]] && attention=laser_attn
-    else
-        echo "H3_SP_SIZE=$H3_SP_SIZE must divide H3_NUM_GPUS=$devices." >&2
-        exit 2
-    fi
-fi
-if [[ -v H3_RING_SIZE ]]; then
-    if [[ "$H3_RING_SIZE" =~ ^[0-9]+$ ]] && (( H3_RING_SIZE >= 1 )) \
-        && (( sp * H3_RING_SIZE == devices )); then
-        ring=$H3_RING_SIZE
-    else
-        echo "H3_RING_SIZE=$H3_RING_SIZE must satisfy SP*ring=devices." >&2
-        exit 2
-    fi
-fi
-tp=$((devices / sp))
-if (( tp < 1 || devices % sp != 0 )); then
-    echo "H3_NUM_GPUS=$devices with SP=$sp yields an invalid TP size." >&2
-    exit 2
-fi
 duration=15
 default_prompt="Currious raccoon"
-unset SGLANG_H3_WINDOW_MODE SGLANG_H3_WINDOW_GLOBAL_STEPS SGLANG_H3_WINDOW_POLICY SGLANG_H3_LASER_SP8_PAD_HEADS
+unset SGLANG_H3_WINDOW_MODE SGLANG_H3_WINDOW_GLOBAL_STEPS SGLANG_H3_WINDOW_POLICY
 case "$case_id" in
     B0) ;;
     B1) duration=7.5 ;;
@@ -119,6 +90,48 @@ case "$case_id" in
         ;;
     *) echo "Expected B0–B3, L16, W0–W4, W0R, HIST-OFF or HIST-ON" >&2; exit 2 ;;
 esac
+# Explicit SP (and ring) overrides make every Laser matrix row reachable,
+# e.g. TP1/SP8 = 8 devices + H3_SP_SIZE=8, TP4/SP4 = 16 + H3_SP_SIZE=4,
+# TP8/SP2 = 16 + H3_SP_SIZE=2, TP8/SP1 = 8 + H3_SP_SIZE=1.
+if [[ -v H3_SP_SIZE ]]; then
+    if [[ "$H3_SP_SIZE" =~ ^[0-9]+$ ]] && (( H3_SP_SIZE >= 1 )) \
+        && (( devices % H3_SP_SIZE == 0 )); then
+        sp=$H3_SP_SIZE
+        ring=1
+    else
+        echo "H3_SP_SIZE=$H3_SP_SIZE must divide H3_NUM_GPUS=$devices." >&2
+        exit 2
+    fi
+fi
+if [[ -v H3_RING_SIZE ]]; then
+    if [[ "$H3_RING_SIZE" =~ ^[0-9]+$ ]] && (( H3_RING_SIZE >= 1 )) \
+        && (( sp % H3_RING_SIZE == 0 )); then
+        ring=$H3_RING_SIZE
+    else
+        echo "H3_RING_SIZE=$H3_RING_SIZE must divide SP=$sp." >&2
+        exit 2
+    fi
+fi
+# Ulysses size is SP divided by ring; both must divide their extent exactly.
+if (( devices % sp != 0 || sp % ring != 0 )); then
+    echo "Invalid topology: devices=$devices SP=$sp ring=$ring " \
+         "(need devices%SP==0 and SP%ring==0)." >&2
+    exit 2
+fi
+ulysses=$((sp / ring))
+# TP is computed last: every override and case-specific change above may
+# still reshape devices and SP.
+tp=$((devices / sp))
+if (( tp < 1 )); then
+    echo "Topology yields an invalid TP size: devices=$devices SP=$sp." >&2
+    exit 2
+fi
+# Explicitly configured padding survives: only default it when unset.
+if [[ ! -v SGLANG_H3_LASER_SP8_PAD_HEADS ]]; then
+    export SGLANG_H3_LASER_SP8_PAD_HEADS=0
+fi
+duration=15
+default_prompt="Currious raccoon"
 if [[ ${H3_LASER16:-0} == 1 && "$devices" == 16 ]]; then
     ring=1; attention=laser_attn
     export SGLANG_H3_LASER_SP8_PAD_HEADS=1
@@ -305,9 +318,9 @@ until curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; do
 done
 
 export H3_PROMPT="${H3_PROMPT:-$default_prompt}"
-export H3_LAUNCH_PLACEMENT="$visible:TP2:SP$sp:Ulysses$((sp / ring)):Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
 echo "Server ready. Running $case_id requests."
-python3 -u - "$output" "$port" "$duration" "$steps" "$case_id" "$served_model" "$video_shift" "$audio_shift" <<'PY'
+python3 -u - "$output" "$port" "$duration" "$steps" "$case_id" "$served_model" "$video_shift" "$audio_shift" "$tp" "$sp" "$ring" "$attention" <<'PY'
 import json
 import math
 import os
@@ -321,7 +334,8 @@ from checkpoint_contract import assert_endpoint, digest, validate_request
 from h3_chunks import Client
 from runner import probe_media
 
-out, port, duration, steps, case, served_model, video_shift, audio_shift = sys.argv[1:]
+out, port, duration, steps, case, served_model, video_shift, audio_shift, tp, sp, ring, attention = sys.argv[1:]
+tp, sp, ring = int(tp), int(sp), int(ring)
 out = Path(out)
 duration = float(duration)
 frames = round(duration * 24)
@@ -346,30 +360,39 @@ git_state = dict(
 align_raw = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN", "")
 align_value = int(align_raw.split(":")[0]) if align_raw.split(":")[0].isdigit() else 1
 align_point = align_raw.split(":")[1] if ":" in align_raw else "packed"
-laser_topology = dict(
-    tp_size=tp, sp_size=sp, ring_size=ring,
-    local_heads=max(1, 56 // tp),
-    pad_enabled=os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1",
-    head_align=align_value, head_align_point=align_point,
-)
-if laser_topology["pad_enabled"] and tp in (1, 2, 4, 8):
-    local_heads = laser_topology["local_heads"]
-    moduli = []
-    if sp > 1:
-        moduli.append(sp)
+pad_configured = os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
+# Same constraints as the runtime gate in minimax_h3.py: padding executes
+# only for the Laser backend on a 56-global-head topology with the joint
+# divisibility rule over Ulysses (= SP/ring) and the alignment binding point.
+laser_eligible = attention == "laser_attn" and tp in (1, 2, 4, 8) and 56 % tp == 0
+local_heads = 56 // tp if laser_eligible else None
+ulysses = sp // ring
+moduli = []
+if laser_eligible and pad_configured:
+    if ulysses > 1:
+        moduli.append(ulysses)
     if align_value > 1:
         if align_point in ("packed", "both"):
             moduli.append(align_value)
         if align_point in ("redistributed", "both"):
-            moduli.append(sp * align_value)
-    joint = 1
-    for modulus in moduli:
-        joint = joint * modulus // math.gcd(joint, modulus)
-    laser_topology["effective_padding"] = (
-        0 if joint <= 1 or local_heads % joint == 0 else (-local_heads) % joint
-    )
-else:
-    laser_topology["effective_padding"] = 0
+            moduli.append(ulysses * align_value)
+joint = 1
+for modulus in moduli:
+    joint = joint * modulus // math.gcd(joint, modulus)
+configured_padding = 0
+if laser_eligible and pad_configured and joint > 1 and local_heads % joint:
+    configured_padding = (-local_heads) % joint
+laser_topology = dict(
+    tp_size=tp, sp_size=sp, ring_size=ring, ulysses_size=ulysses,
+    local_heads=local_heads,
+    backend=attention,
+    pad_configured=pad_configured,
+    head_align=align_value, head_align_point=align_point,
+    # Actually executed by the runtime gate; equals configured_padding only
+    # when the backend and topology are eligible for the padded path.
+    executed_padding=configured_padding if laser_eligible else 0,
+    configured_padding=configured_padding,
+)
 comparison = dict(
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
