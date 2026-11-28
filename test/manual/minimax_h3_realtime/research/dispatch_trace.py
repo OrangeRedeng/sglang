@@ -19,6 +19,16 @@ def interval_union(intervals):
     return total
 
 
+def exclusive_kinds(events):
+    points = sorted({t for e in events for t in (e["start_us"], e["end_us"])})
+    result = {kind: 0 for kind in ("compute", "hccl", "wait")}
+    for start, end in zip(points, points[1:]):
+        kinds = {e["kind"] for e in events if e["start_us"] <= start < e["end_us"]}
+        if len(kinds) == 1:
+            result[next(iter(kinds))] += end-start
+    return result
+
+
 def analyze(records):
     """Input times use one aligned microsecond clock per rank."""
     owners = {}
@@ -137,6 +147,8 @@ def analyze(records):
                 ],
                 device_busy_us=busy,  # Retained for normalized trace consumers.
                 occupied_device_us=busy,
+                exclusive_kind_us=exclusive_kinds([e for e in step_events if e["kind"] in {"compute", "hccl", "wait"}]),
+                stream_occupied_us={resource: interval_union((e["start_us"], e["end_us"]) for e in step_events if e["resource"] == resource and e["kind"] in {"compute", "hccl", "wait"}) for resource in {e["resource"] for e in step_events if e["kind"] in {"compute", "hccl", "wait"}}},
                 useful_compute_us=interval_union(
                     (e["start_us"], e["end_us"])
                     for e in step_events

@@ -14,6 +14,7 @@ if [[ ${1:-} != --inside ]]; then
     command -v docker >/dev/null || { echo "Run this on the A3 Docker host." >&2; exit 1; }
     env_args=()
     for key in H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
+        H3_DIT_RESIDENCY H3_PREFETCH H3_RESIDENT_LAYERS SGLANG_H3_SCHEDULER_WORKSPACE \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO \
@@ -222,6 +223,22 @@ args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --attention-backend "$attention" --warmup-steps "$steps" --warmup-mode server
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
+if [[ -v H3_DIT_RESIDENCY ]]; then
+    case "$H3_DIT_RESIDENCY" in
+        resident|component-offload|layerwise-offload) ;;
+        *) echo "Unsupported P01 DiT residency" >&2; exit 2 ;;
+    esac
+    args+=(--component-residency "dit=$H3_DIT_RESIDENCY" text_encoder=layerwise-offload)
+fi
+if [[ -v H3_PREFETCH || -v H3_RESIDENT_LAYERS ]]; then
+    [[ ${H3_DIT_RESIDENCY:-resident} == layerwise-offload ]] || { echo "Prefetch/resident layers require layerwise-offload" >&2; exit 2; }
+    case "${H3_PREFETCH:-1}" in 1|2|4) ;; *) echo "P01 prefetch must be 1, 2 or 4" >&2; exit 2 ;; esac
+    args+=(--layerwise-prefetch-size "dit=${H3_PREFETCH:-1}")
+    if [[ -v H3_RESIDENT_LAYERS ]]; then
+        [[ "$H3_RESIDENT_LAYERS" =~ ^[0-9]+$ ]] || exit 2
+        args+=(--layerwise-resident-layers "dit=$H3_RESIDENT_LAYERS")
+    fi
+fi
 if [[ "$family" == native50 ]]; then
     args+=(--vae-config.decoder-tile-batch 1)
 fi
@@ -325,6 +342,9 @@ comparison = dict(
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
+    scheduler_workspace=os.getenv("SGLANG_H3_SCHEDULER_WORKSPACE", "0"),
+    dit_residency=os.getenv("H3_DIT_RESIDENCY", "resident"),
+    prefetch=os.getenv("H3_PREFETCH"), resident_layers=os.getenv("H3_RESIDENT_LAYERS"),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     attention_config=os.getenv("H3_ATTENTION_CONFIG"),

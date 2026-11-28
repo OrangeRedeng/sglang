@@ -555,6 +555,10 @@ class MiniMaxH3DenoiseBranch:
         ]
 
 
+from .scheduler_workspace import scheduler_workspace, scratch_like
+
+
+@scheduler_workspace
 def minimax_h3_denoise_loop(
     *,
     model: Any,
@@ -686,8 +690,8 @@ def minimax_h3_denoise_loop(
     audio_sigma_t = 1.0 - audio_step_t
     video_one_minus_sigma_ratios = 1.0 - video_sigma_ratios
     audio_one_minus_sigma_ratios = 1.0 - audio_sigma_ratios
-    video_denoised_scratch = torch.empty_like(video_rows[video_target_slice])
-    audio_denoised_scratch = torch.empty_like(audio_rows[audio_target_slice])
+    video_denoised_scratch = scratch_like(video_rows[video_target_slice])
+    audio_denoised_scratch = scratch_like(audio_rows[audio_target_slice])
     if rollout_ctx is not None:
         from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.minimax_h3_rollout import (
             minimax_h3_rollout_update_video_target,

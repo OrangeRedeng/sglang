@@ -33,6 +33,8 @@ def test_cross_step_device_events_use_producers_and_unions():
     first, second = report["steps"]
     assert (first["device_busy_us"], first["device_uncovered_us"]) == (10, 0)
     assert (first["host_return_us"], first["device_completion_us"]) == (5, 18)
+    assert first["exclusive_kind_us"] == {"compute": 2, "wait": 2, "hccl": 0}
+    assert first["stream_occupied_us"] == {"stream": 10}
     assert first["observed_queue_depth"] == 1
     assert second["device_completion_us"] is None
     assert report["unmatched"] == {"hccl": 1}

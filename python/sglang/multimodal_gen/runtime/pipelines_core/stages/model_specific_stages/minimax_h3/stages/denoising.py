@@ -1416,6 +1416,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             if trace_npu:
                 rank = get_world_rank()
                 before = capture_memory_snapshot().to_dict()
+                stats = torch.npu.memory_stats()
+                before["allocator_retries"] = stats.get("num_alloc_retries")
+                before["allocator_ooms"] = stats.get("num_ooms")
             yield
             if sync:
                 torch.npu.synchronize()
