@@ -433,7 +433,18 @@ class PipelineStage(StageDedupMixin, ABC):
                 and not (self.server_args and self.server_args.comfyui_mode),
                 perf_dump_path_provided=batch.perf_dump_path is not None,
             ):
-                result = self.forward(batch, server_args)
+                if (
+                    getattr(batch, "profile", False)
+                    and ".minimax_h3." in type(self).__module__
+                ):
+                    from sglang.multimodal_gen.runtime.managers.memory_managers.h3_residency_receipt import (
+                        observe,
+                    )
+
+                    with observe(self, batch, logger):
+                        result = self.forward(batch, server_args)
+                else:
+                    result = self.forward(batch, server_args)
         finally:
             self._current_batch_is_warmup = previous_batch_is_warmup
             self._current_use_nvtx = False

@@ -14,6 +14,7 @@ if [[ ${1:-} != --inside ]]; then
     command -v docker >/dev/null || { echo "Run this on the A3 Docker host." >&2; exit 1; }
     env_args=()
     for key in H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
+        H3_TP_SIZE H3_DIT_RESIDENCY H3_PREFETCH H3_RESIDENT_LAYERS \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO \
@@ -55,6 +56,12 @@ case "$devices" in
     8) ;;
     16) sp=8; ring=2; attention=fa ;;
     *) echo "H3_NUM_GPUS must be 8 or 16." >&2; exit 2 ;;
+esac
+tp=${H3_TP_SIZE:-2}
+case "$devices:$tp" in
+    8:1) sp=8; ring=1 ;;
+    8:2|16:2) ;;
+    *) echo "P04 supports only existing 8-die TP1/SP8, TP2/SP4 or 16-die TP2/SP8" >&2; exit 2 ;;
 esac
 duration=15
 default_prompt="Currious raccoon"
@@ -205,13 +212,23 @@ if command -v npu-smi >/dev/null; then npu-smi info > "$output/npu-smi.txt"; fi
 served_model="h3-research-$identity"
 args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --host "${H3_BIND_HOST:-127.0.0.1}" --model-type diffusion --model-variant fl2va
-    --dit-cpu-offload false --num-gpus "$devices" --tp-size 2 --sp-degree "$sp"
+    --dit-cpu-offload false --num-gpus "$devices" --tp-size "$tp" --sp-degree "$sp"
     --ulysses-degree "$((sp / ring))" --ring-degree "$ring" --port "$port" --master-port "$master_port"
-    --component-residency text_encoder=layerwise-offload
+    --component-residency text_encoder=layerwise-offload "dit=${H3_DIT_RESIDENCY:-resident}"
     --pin-cpu-memory "${H3_PIN_CPU_MEMORY:-true}"
     --attention-backend "$attention" --warmup-steps "$steps" --warmup-mode server
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
+case ${H3_DIT_RESIDENCY:-resident} in
+    resident|component-offload|layerwise-offload) ;;
+    *) echo "Unsupported DiT residency" >&2; exit 2 ;;
+esac
+if [[ -v H3_PREFETCH || -v H3_RESIDENT_LAYERS ]]; then
+    [[ ${H3_DIT_RESIDENCY:-resident} == layerwise-offload ]] || { echo "Prefetch controls require layerwise-offload" >&2; exit 2; }
+    case ${H3_PREFETCH:-1} in 1|2|4) ;; *) exit 2 ;; esac
+    [[ ${H3_RESIDENT_LAYERS:-0} =~ ^[0-9]+$ ]] || exit 2
+    args+=(--layerwise-prefetch-size "dit=${H3_PREFETCH:-1}" --layerwise-resident-layers "dit=${H3_RESIDENT_LAYERS:-0}")
+fi
 if [[ "$family" == native50 ]]; then
     args+=(--vae-config.decoder-tile-batch 1)
 fi
@@ -312,6 +329,9 @@ comparison = dict(
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
+    tp_size=int(os.getenv("H3_TP_SIZE", "2")),
+    dit_residency=os.getenv("H3_DIT_RESIDENCY", "resident"),
+    prefetch=os.getenv("H3_PREFETCH"), resident_layers=os.getenv("H3_RESIDENT_LAYERS"),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     attention_config=os.getenv("H3_ATTENTION_CONFIG"),
