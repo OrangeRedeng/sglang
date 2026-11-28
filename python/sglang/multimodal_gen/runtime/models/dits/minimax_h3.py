@@ -2879,6 +2879,8 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         cache.invalidate()
 
     def _adaln_memo_params(self, adaln_input, timestep_bits):
+        if torch.compiler.is_compiling():
+            return None
         lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
         with lock:
             return self._adaln_memo_params_locked(adaln_input, timestep_bits)
