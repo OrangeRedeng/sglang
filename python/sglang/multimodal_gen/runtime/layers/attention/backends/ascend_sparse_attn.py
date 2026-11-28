@@ -401,6 +401,9 @@ class AscendSparseAttentionImpl(AttentionImpl):
             mxfp4_dst_type_max=metadata.mxfp4_dst_type_max,
             mxfp4_scale_alg=metadata.mxfp4_scale_alg,
         )
+        if metadata.precision != "mxfp4":
+            options.pop("mxfp4_dst_type_max")
+            options.pop("mxfp4_scale_alg")
         if metadata.sparse_type in ("rf_v2", "rf_v3"):
             spans = metadata.video_spans
             if spans is None and metadata.txt_len:
@@ -444,11 +447,21 @@ class AscendSparseAttentionImpl(AttentionImpl):
                 ],
                 dim=0,
             )
-            _record_dispatch(kind="sparse_completed", provider="mindiesd", provider_version=provider_version(),
-                sparse_type=metadata.sparse_type, precision=metadata.precision,
-                step=metadata.current_timestep, input_shape=list(query.shape), dtype=str(query.dtype),
-                layout="BSND", head_dim=query.shape[-1],
-                rank=torch.distributed.get_rank() if torch.distributed.is_initialized() else 0)
+            _record_dispatch(
+                kind="sparse_completed",
+                provider="mindiesd",
+                provider_version=provider_version(),
+                sparse_type=metadata.sparse_type,
+                precision=metadata.precision,
+                step=metadata.current_timestep,
+                input_shape=list(query.shape),
+                dtype=str(query.dtype),
+                layout="BSND",
+                head_dim=query.shape[-1],
+                rank=torch.distributed.get_rank()
+                if torch.distributed.is_initialized()
+                else 0,
+            )
             return output
 
     def forward(self, query, key, value, attn_metadata):
@@ -456,8 +469,13 @@ class AscendSparseAttentionImpl(AttentionImpl):
             raise RuntimeError(
                 "Ascend sparse attention requires AscendSparseAttentionMetadata"
             )
-        if attn_metadata.num_steps is not None and not 0 <= attn_metadata.current_timestep < attn_metadata.num_steps:
-            raise ValueError("MindIE sparse step index is outside the actual checkpoint schedule")
+        if (
+            attn_metadata.num_steps is not None
+            and not 0 <= attn_metadata.current_timestep < attn_metadata.num_steps
+        ):
+            raise ValueError(
+                "MindIE sparse step index is outside the actual checkpoint schedule"
+            )
         if query.numel() == 0:
             return torch.empty_like(query)
         if (
