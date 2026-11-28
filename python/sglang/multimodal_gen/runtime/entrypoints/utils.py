@@ -5,6 +5,7 @@
 
 import atexit
 import io
+import functools
 import json
 import mmap
 import os
@@ -818,6 +819,27 @@ def _try_save_cuda_videos_direct(
         return None
 
 
+def _h3_output_timed(name):
+    def decorate(fn):
+        @functools.wraps(fn)
+        def wrapped(*args, **kwargs):
+            if os.getenv("SGLANG_H3_TIMING_DIR"):
+                from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.research_timing import (
+                    CURRENT,
+                )
+
+                timer = CURRENT.get()
+                if timer:
+                    with timer.span(name):
+                        return fn(*args, **kwargs)
+            return fn(*args, **kwargs)
+
+        return wrapped
+
+    return decorate
+
+
+@_h3_output_timed("mux")
 def _mux_audio_np_into_mp4(
     *,
     save_file_path: str,
@@ -907,6 +929,7 @@ def _maybe_mux_audio_into_mp4(
         )
 
 
+@_h3_output_timed("encoder_and_optional_mux")
 def _save_video_ffmpeg(
     save_file_path: str,
     frames: list,
@@ -1136,6 +1159,7 @@ def _split_sample_audio(sample: Any) -> tuple[Any, Any]:
     return sample, None
 
 
+@_h3_output_timed("frame_conversion_and_d2h")
 def _sample_to_uint8_frames(sample: Any) -> list[Any]:
     """return numpy frames in THCW format"""
     if isinstance(sample, torch.Tensor):

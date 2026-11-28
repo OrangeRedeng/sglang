@@ -648,6 +648,9 @@ class MiniMaxH3DecodingStage(DecodingStage):
         if self.audio_vae is None:
             return self._decode_image(batch, server_args)
         _minimax_h3_decoder_task(batch)
+        from ..latent_replay import prepare_decode
+
+        prepare_decode(batch, self, server_args)
         visual_latent = _required_tensor(batch.latents, "batch.latents")
         audio_latent = _required_tensor(batch.audio_latents, "batch.audio_latents")
         if visual_latent.ndim != 5:
@@ -747,6 +750,20 @@ class MiniMaxH3DecodingStage(DecodingStage):
                     selected_video_vae,
                     batch_size=batch_size,
                 )
+                if "h3_research_timing_v1" in batch.extra:
+                    original_finish_frames = finish_frames
+                    first_frames = True
+
+                    def finish_frames(*args, **kwargs):
+                        nonlocal first_frames
+                        from ..research_timing import span
+
+                        name = "first_finalized_frames" if first_frames else "finalized_frames"
+                        with span(batch, name, visual_latent.device):
+                            result = original_finish_frames(*args, **kwargs)
+                        first_frames = False
+                        return result
+
                 stream = None
                 decode_kwargs = {}
                 if streamed_output_path is not None:
@@ -770,7 +787,14 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         ),
                         set_forward_context(current_timestep=0, attn_metadata=None),
                     ):
-                        decoded = video_decode(visual_decode_latent, **decode_kwargs)
+                        from ..research_timing import span
+
+                        with span(
+                            batch, "video_vae_decode", visual_decode_latent.device
+                        ):
+                            decoded = video_decode(
+                                visual_decode_latent, **decode_kwargs
+                            )
                     # before closing the encoder, whose x264 and mux tail it overlaps
                     if overlap_audio:
                         owner_audio, output_audio_waveform, owner_exception = (

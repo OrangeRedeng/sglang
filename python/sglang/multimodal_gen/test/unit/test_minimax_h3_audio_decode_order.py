@@ -157,3 +157,40 @@ def test_overlapped_audio_feeds_the_encoder_and_is_shared_before_it_closes(
     assert output.output_file_paths == ["a.mp4"]
     assert torch.equal(output.audio, output_waveform)
     assert output.audio_sample_rate == 32000
+
+
+def test_p01_saved_latents_bypass_dit_and_reuse_decoder(monkeypatch, decoder_setup, tmp_path):
+    import json
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3 import latent_replay
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.stages.denoising import MiniMaxH3DenoisingStage
+
+    stage, batch, args, frames, events = decoder_setup
+    frames = frames.repeat_interleave(16, -2).repeat_interleave(16, -1)
+    stage.video_vae.decode_base = lambda _latent, **kwargs: frames.clone()
+    batch.is_warmup = False
+    batch.request_id = "replay-regression"
+    batch.fps, batch.num_frames = 24, 22
+    batch.extra[latent_replay.STATE_KEY] = dict(latent_t=2, latent_h=2, latent_w=2, audio_t=2)
+    args.model_path = "/verified/checkpoint"
+    identity = tmp_path / "identity.json"
+    identity.write_text(json.dumps(dict(checkpoint="merged-sha256", video_decoder="light-sha256", audio_decoder="audio-sha256")))
+    monkeypatch.setenv("SGLANG_H3_LATENT_IDENTITY", str(identity))
+    monkeypatch.setenv("SGLANG_H3_LATENT_EXPORT", str(tmp_path / "artifact"))
+    monkeypatch.setattr(latent_replay, "runtime_device", lambda: torch.device("cpu"))
+    waveform = torch.randn(2, 1, 16)
+    payload = {"waveform": waveform, "sample_rate": 32000}
+    monkeypatch.setattr(stage, "_overlaps_audio_decode", lambda _: False)
+    monkeypatch.setattr(stage, "_decode_owner_audio", lambda *a: (payload, None))
+    monkeypatch.setattr(stage, "_share_audio", lambda *a: (waveform, 32000))
+    monkeypatch.setattr(decoding, "streamed_video_output_path", lambda *a: None)
+    original_v, original_a = batch.latents.clone(), batch.audio_latents.clone()
+    reference = stage.forward(batch, args)
+    monkeypatch.delenv("SGLANG_H3_LATENT_EXPORT")
+    monkeypatch.setenv("SGLANG_H3_LATENT_REPLAY", str(tmp_path / "artifact"))
+    batch.latents.fill_(9)
+    batch.audio_latents.fill_(9)
+    assert MiniMaxH3DenoisingStage.forward(object(), batch, args) is batch
+    replayed = stage.forward(batch, args)
+    assert torch.equal(batch.latents, original_v) and torch.equal(batch.audio_latents, original_a)
+    assert torch.equal(replayed.output, reference.output) and torch.equal(replayed.audio, reference.audio)
+    assert batch.extra["h3_latent_replay_receipt"]["dit_bypassed"]

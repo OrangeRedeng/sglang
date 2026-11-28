@@ -758,6 +758,10 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
 
     @torch.no_grad()
     def forward(self, batch: Req, server_args: ServerArgs) -> Req:
+        from ..latent_replay import maybe_replay
+
+        if maybe_replay(batch):
+            return batch
         with self._offload_for_torch_compile_warmup(batch):
             return self._forward_native(batch, server_args)
 
@@ -1396,7 +1400,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             if trace_npu:
                 rank = get_world_rank()
                 before = capture_memory_snapshot().to_dict()
-            yield
+            from ..research_timing import span
+
+            device = current_platform.get_local_torch_device()
+            with span(batch, step_name, device):
+                yield
             if trace_npu:
                 logger.info(
                     "H3 NPU step memory request=%s rank=%d step=%d before=%s after=%s",

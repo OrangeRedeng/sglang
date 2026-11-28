@@ -18,6 +18,8 @@ if [[ ${1:-} != --inside ]]; then
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
+        SGLANG_H3_TIMING_DIR SGLANG_H3_TIMING_MODE SGLANG_H3_LATENT_IDENTITY \
+        SGLANG_H3_LATENT_EXPORT SGLANG_H3_LATENT_REPLAY \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=(-e "$key")
     done
@@ -310,8 +312,12 @@ git_state = dict(
 )
 comparison = dict(
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
-    precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
+    precision="bf16", diagnostic=(any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY", "SGLANG_H3_COUNT_BLOCKS"))
+                or os.getenv("SGLANG_H3_TIMING_MODE") in ("events", "sync")
+                or bool(os.getenv("SGLANG_H3_LATENT_EXPORT") or os.getenv("SGLANG_H3_LATENT_REPLAY"))),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
+    timing_mode=os.getenv("SGLANG_H3_TIMING_MODE", "host") if os.getenv("SGLANG_H3_TIMING_DIR") else None,
+    latent_export=os.getenv("SGLANG_H3_LATENT_EXPORT"), latent_replay=os.getenv("SGLANG_H3_LATENT_REPLAY"),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     attention_config=os.getenv("H3_ATTENTION_CONFIG"),

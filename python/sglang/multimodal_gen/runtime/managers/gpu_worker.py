@@ -981,7 +981,24 @@ class GPUWorker(GPUWorkerPostTrainingMixin):
             if research_metrics is not None:
                 output_started = time.perf_counter()
             with maybe_record_function(f"SAVE_OUTPUTS {req_label}"):
-                self._materialize_output_transport(output_batch, req, save_output_paths)
+                if (
+                    os.getenv("SGLANG_H3_TIMING_DIR")
+                    and "h3_research_timing_v1" in req.extra
+                ):
+                    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.research_timing import (
+                        timeline,
+                    )
+
+                    timer = timeline(req)
+                    with timer.span("OutputTransport"):
+                        self._materialize_output_transport(
+                            output_batch, req, save_output_paths
+                        )
+                    timer.flush()
+                else:
+                    self._materialize_output_transport(
+                        output_batch, req, save_output_paths
+                    )
             if research_metrics is not None:
                 research_metrics.record_stage(
                     "OutputTransport", time.perf_counter() - output_started

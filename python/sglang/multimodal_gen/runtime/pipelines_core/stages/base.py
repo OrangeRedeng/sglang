@@ -8,6 +8,8 @@ This module defines the abstract base classes for pipeline stages that can be
 composed to create complete diffusion pipelines.
 """
 
+import os
+
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -433,7 +435,23 @@ class PipelineStage(StageDedupMixin, ABC):
                 and not (self.server_args and self.server_args.comfyui_mode),
                 perf_dump_path_provided=batch.perf_dump_path is not None,
             ):
-                result = self.forward(batch, server_args)
+                if (
+                    os.getenv("SGLANG_H3_TIMING_DIR")
+                    and ".minimax_h3." in type(self).__module__
+                ):
+                    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.research_timing import (
+                        timeline,
+                    )
+
+                    timer = timeline(batch, create=True)
+                    device = current_platform.get_local_torch_device()
+                    if timer:
+                        with timer.span(stage_name, device):
+                            result = self.forward(batch, server_args)
+                    else:
+                        result = self.forward(batch, server_args)
+                else:
+                    result = self.forward(batch, server_args)
         finally:
             self._current_batch_is_warmup = previous_batch_is_warmup
             self._current_use_nvtx = False
