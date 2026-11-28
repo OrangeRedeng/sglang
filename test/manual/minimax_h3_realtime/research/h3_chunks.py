@@ -316,6 +316,50 @@ def concatenate(parts, directory, timeout):
     return destination
 
 
+def concatenate_raw(records, tasks, directory, timeout):
+    command = ["ffmpeg", "-v", "error"]
+    filters, streams = [], []
+    for index, (record, task) in enumerate(zip(records, tasks)):
+        command.extend(["-i", record["raw"]])
+        first = task.commit_start - task.start
+        stop = first + task.stop - task.commit_start
+        filters.extend(
+            [
+                f"[{index}:v]trim=start_frame={first}:end_frame={stop},setpts=PTS-STARTPTS[v{index}]",
+                f"[{index}:a]atrim=start={first / 24:.12f}:end={stop / 24:.12f},asetpts=PTS-STARTPTS[a{index}]",
+            ]
+        )
+        streams.append(f"[v{index}][a{index}]")
+    filters.append("".join(streams) + f"concat=n={len(tasks)}:v=1:a=1[v][a]")
+    destination = directory / "output.mp4"
+    command.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "32000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(destination),
+        ]
+    )
+    run_media(command, timeout)
+    return destination
+
+
 def generate(config, directory):
     tasks = plan(config)
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -372,6 +416,8 @@ def generate(config, directory):
         trim_started = time.perf_counter()
         if len(tasks) == 1 and task.sampled_frames == task.stop - task.start:
             committed = raw
+        elif config.get("stitch_raw", False):
+            committed = raw
         else:
             committed = directory / f"committed-{task.index:04d}.mkv"
             trim_chunk(raw, task, committed, timeout)
@@ -406,6 +452,8 @@ def generate(config, directory):
     if len(records) == 1 and records[0]["committed"] == records[0]["raw"]:
         output = directory / "output.mp4"
         shutil.copyfile(records[0]["raw"], output)
+    elif config.get("stitch_raw", False):
+        output = concatenate_raw(records, tasks, directory, timeout)
     else:
         output = concatenate(
             [Path(record["committed"]) for record in records], directory, timeout
