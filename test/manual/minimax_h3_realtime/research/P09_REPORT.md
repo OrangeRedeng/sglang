@@ -29,3 +29,7 @@ H3_NUM_GPUS=16 H3_LASER16=1 H3_REPEATS=3 H3_ATTENTION_BACKEND=ascend_sparse_attn
 ```
 
 Command is prepared, not executed. Confirm the actual policy reaches metadata and inspect successful records, dense/skipped phases and all-rank counts; save a separate correlated device profile. Compare raw latents/AV and preregister sparse quality acceptance; no single-sample SSIM promotion. MIX/quantized screens need installed-provider/SKU evidence first. No weight download, version upgrade, CPU fallback or projected speedup. P10 must treat this as infrastructure readiness, not an accepted attention candidate.
+
+## Corrective increment
+
+MXFP4-only options are excluded from BF16/MIX dispatch. Remaining mode integration needs installed MindIE exported API and per-SKU kernel contracts, including supported RF layouts and mask semantics. Static inspection only. No execution validation.
