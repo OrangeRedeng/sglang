@@ -151,9 +151,11 @@ class MiniMaxH3AdalnHostTier:
         self._free_pages = list(range(num_pages))
         self._plans: dict[tuple[int, ...], _HostPlan] = {}
         self._groups: OrderedDict[tuple[tuple[int, ...], ...], tuple] = OrderedDict()
+        self._device_module = torch.get_device_module(device)
+        self._device = device
         self._stream = (
-            torch.cuda.Stream(device=device)
-            if device.type == "cuda" and self.pinned
+            self._device_module.Stream(device=device)
+            if device.type in ("cuda", "npu") and self.pinned
             else None
         )
         self.stats: MiniMaxH3AdalnCacheStats | None = None
@@ -167,14 +169,14 @@ class MiniMaxH3AdalnHostTier:
     def fence_prepare_start(self) -> None:
         if self._stream is None:
             return
-        current = torch.cuda.current_stream()
+        current = self._device_module.current_stream(self._device)
         self._stream.wait_stream(current)
         current.wait_stream(self._stream)
 
     def fence_gpu_reads(self) -> None:
         if self._stream is None:
             return
-        torch.cuda.current_stream().wait_stream(self._stream)
+        self._device_module.current_stream(self._device).wait_stream(self._stream)
 
     def synchronize(self) -> None:
         if self._stream is not None:
@@ -262,7 +264,7 @@ class MiniMaxH3AdalnHostTier:
 
         if self._stream is not None:
             # Order the D2H reads after the build's slab writes.
-            self._stream.wait_stream(torch.cuda.current_stream())
+            self._stream.wait_stream(self._device_module.current_stream(self._device))
         staged: dict[tuple[int, ...], _HostPlan] = {}
         with self._stream_ctx():
             for key, (slot, length) in new_plans.items():
@@ -288,7 +290,7 @@ class MiniMaxH3AdalnHostTier:
     def _stream_ctx(self):
         if self._stream is None:
             return nullcontext()
-        return torch.cuda.stream(self._stream)
+        return self._device_module.stream(self._stream)
 
     def _unpin(self, key) -> None:
         plan = self._plans[key]
