@@ -20,3 +20,7 @@ H3_QUALITY=lossless SGLANG_H3_VAE_TILE_BATCH=8 SGLANG_H3_VAE_EXECUTION_DIR=/new/
 ```
 
 Use separate unique artifact roots and matched baseline, seed, encoding and checkpoint. Tile1/2/4/8 sweeps use the same lossless lane; do not compare their timing against unmatched exact quality. Every command is prepared only, not executed.
+
+## Corrective increment
+
+Independent TileParallel subgroups implemented. Remaining auto batching needs a per-shape activation-budget contract; owner-only gather needs decoder return/output ownership redesign. Static inspection only. No execution validation.
