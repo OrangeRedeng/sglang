@@ -2810,6 +2810,52 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         """
         cache = self.adaln_cache
         if cache is None:
+            self.__dict__.pop("_adaln_request_plans", None)
+            if (
+                os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "1"
+                and self.video_patch_proj.weight.device.type == "npu"
+                and self.arch.adaln_curve_grid is None
+                and not self.training
+            ):
+                lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
+                with lock, torch.no_grad():
+                    self._adaln_preparing = True
+                    plans = {}
+                    used_bytes = 0
+                    try:
+                        for timesteps in step_timesteps:
+                            key = _adaln_plan_key(timesteps)
+                            if key in plans:
+                                continue
+                            device = self.video_patch_proj.weight.device
+                            inputs = nn.functional.silu(
+                                self.time_embedder(timesteps.to(device))
+                            ).to(_BF16_DTYPE)
+                            outputs = self._adaln_memo_params_locked(inputs, key)
+                            if outputs is None:
+                                plans.clear()
+                                break
+                            used_bytes += sum(
+                                t.numel() * t.element_size()
+                                for block in outputs
+                                for t in block
+                            )
+                            if used_bytes > 256 * 1024**2:
+                                plans.clear()
+                                break
+                            plans[key] = outputs
+                        if plans:
+                            ready = torch.get_device_module(device).Event()
+                            ready.record(
+                                torch.get_device_module(device).current_stream(device)
+                            )
+                            self._adaln_request_plans = (
+                                conditioning_weights_epoch(),
+                                plans,
+                                ready,
+                            )
+                    finally:
+                        self._adaln_preparing = False
             return None
         # Keying costs one D2H sync per plan; compute the keys once and share
         # them between build and resolve.
@@ -2887,6 +2933,20 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
 
     def _adaln_memo_params(self, adaln_input, timestep_bits):
         if torch.compiler.is_compiling():
+            return None
+        prepared = self.__dict__.get("_adaln_request_plans")
+        if prepared is not None and prepared[0] == conditioning_weights_epoch():
+            outputs = prepared[1].get(timestep_bits)
+            if outputs is not None:
+                stream = torch.get_device_module(adaln_input.device).current_stream(
+                    adaln_input.device
+                )
+                stream.wait_event(prepared[2])
+                for block in outputs:
+                    for tensor in block:
+                        tensor.record_stream(stream)
+                return outputs
+        if get_tp_world_size() > 1:
             return None
         lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
         with lock:
