@@ -2815,10 +2815,27 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "1"
                 and self.video_patch_proj.weight.device.type == "npu"
                 and self.arch.adaln_curve_grid is None
+                and self.time_embedder is not None
+                and getattr(self, "hyperflow", None) is None
                 and not self.training
             ):
                 lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
                 with lock, torch.no_grad():
+                    schedule = tuple(_adaln_plan_key(t) for t in step_timesteps)
+                    if get_tp_world_size() > 1:
+                        fingerprint = int.from_bytes(
+                            hashlib.sha256(repr(schedule).encode()).digest()[:7], "big"
+                        )
+                        token = torch.tensor(
+                            [fingerprint],
+                            dtype=torch.int64,
+                            device=self.video_patch_proj.weight.device,
+                        )
+                        votes = tensor_model_parallel_all_gather(token)
+                        if not bool(torch.all(votes == fingerprint)):
+                            raise RuntimeError(
+                                "AdaLN TP ranks prepared different complete schedules"
+                            )
                     self._adaln_preparing = True
                     plans = {}
                     used_bytes = 0
@@ -2974,6 +2991,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         is_npu = adaln_input.device.type == "npu"
         if (
             timestep_bits is None
+            or getattr(self, "hyperflow", None) is not None
             or self.adaln_cache is not None
             or (
                 get_tp_world_size() > 1
