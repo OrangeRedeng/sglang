@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import torch
 
 import sglang.multimodal_gen.runtime.models.vaes.minimax_h3_vae_npu_graph as npu_graph_module
@@ -80,6 +81,10 @@ def test_disabled_by_default(monkeypatch):
 
 
 def test_unavailable_api_stays_eager(monkeypatch):
+    if npu_graph_api_available():
+        pytest.skip(
+            "torch.npu graph APIs present; unavailable-API path not reachable here"
+        )
     monkeypatch.setenv(npu_graph_module.VAE_NPU_GRAPH_ENV, "1")
     assert npu_graph_api_available() is False  # host torch has no npu module
     cache = TileDecodeGraphCache(revision=lambda: 0, enabled=True)
