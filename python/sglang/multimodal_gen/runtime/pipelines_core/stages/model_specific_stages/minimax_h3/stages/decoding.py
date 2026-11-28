@@ -473,7 +473,15 @@ class MiniMaxH3DecodingStage(DecodingStage):
         thread, outside the residency manager's sequential uses.
         """
         return (
-            current_platform.is_cuda()
+            (
+                current_platform.is_cuda()
+                or (
+                    current_platform.is_npu()
+                    and os.getenv("SGLANG_H3_VAE_AV_OVERLAP") == "1"
+                )
+            )
+            and os.getenv("SGLANG_H3_VAE_AV_OVERLAP") != "0"
+            and os.getenv("SGLANG_H3_VAE_NPU_GRAPH") != "1"
             and model_parallel_is_initialized()
             and get_decode_parallel_world_size() > 1
             and server_args.residency_mode("audio_vae") == RESIDENT
@@ -504,17 +512,24 @@ class MiniMaxH3DecodingStage(DecodingStage):
             self._audio_thread = ThreadPoolExecutor(
                 1, thread_name_prefix="sglang-audio-decode"
             )
-            self._audio_stream = torch.cuda.Stream(priority=-1)
+            module = torch.get_device_module(audio_latent.device)
+            with module.device(audio_latent.device):
+                self._audio_stream = (
+                    module.Stream()
+                    if audio_latent.device.type == "npu"
+                    else module.Stream(priority=-1)
+                )
+        module = torch.get_device_module(audio_latent.device)
         stream = self._audio_stream
-        stream.wait_stream(torch.cuda.current_stream())
+        stream.wait_stream(module.current_stream(audio_latent.device))
         audio_latent.record_stream(stream)
-        device = torch.cuda.current_device()
+        device = audio_latent.device
         inference = torch.is_inference_mode_enabled()
 
         def run():
             with (
-                torch.cuda.device(device),
-                torch.cuda.stream(stream),
+                module.device(device),
+                module.stream(stream),
                 torch.inference_mode(inference),
                 torch.no_grad(),
             ):
@@ -535,7 +550,9 @@ class MiniMaxH3DecodingStage(DecodingStage):
             payload, waveform, _ = job.result()
         except Exception as exc:
             return None, None, exc
-        current = torch.cuda.current_stream()
+        current = torch.get_device_module(waveform.device).current_stream(
+            waveform.device
+        )
         current.wait_stream(self._audio_stream)
         payload["waveform"].record_stream(current)
         waveform.record_stream(current)
@@ -789,6 +806,13 @@ class MiniMaxH3DecodingStage(DecodingStage):
                 except BaseException:
                     if stream is not None:
                         stream.abort()
+                    if audio_job is not None:
+                        audio_job.cancel()
+                        if not audio_job.cancelled():
+                            try:
+                                audio_job.result()
+                            except BaseException:
+                                pass
                     raise
                 if output_file_paths is None:
                     # callbacks borrow slices of decoded; only the final output owns it
