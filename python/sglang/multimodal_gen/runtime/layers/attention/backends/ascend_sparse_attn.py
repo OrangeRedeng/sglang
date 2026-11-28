@@ -7,7 +7,10 @@ from math import isfinite, prod
 import os
 
 import torch
-from mindiesd import sparse_attention
+from sglang.multimodal_gen.runtime.layers.attention.backends.mindie_sparse_provider import (
+    execute_sparse as sparse_attention,
+    provider_version,
+)
 
 from sglang.multimodal_gen.runtime.layers.attention.backends.ascend_fa import (
     AscendFABackend,
@@ -429,7 +432,7 @@ class AscendSparseAttentionImpl(AttentionImpl):
                 sparsity=metadata.sparsity,
                 step=metadata.current_timestep,
             )
-            return torch.cat(
+            output = torch.cat(
                 [
                     sparse_attention(
                         query[index : index + 1].contiguous(),
@@ -441,12 +444,20 @@ class AscendSparseAttentionImpl(AttentionImpl):
                 ],
                 dim=0,
             )
+            _record_dispatch(kind="sparse_completed", provider="mindiesd", provider_version=provider_version(),
+                sparse_type=metadata.sparse_type, precision=metadata.precision,
+                step=metadata.current_timestep, input_shape=list(query.shape), dtype=str(query.dtype),
+                layout="BSND", head_dim=query.shape[-1],
+                rank=torch.distributed.get_rank() if torch.distributed.is_initialized() else 0)
+            return output
 
     def forward(self, query, key, value, attn_metadata):
         if not isinstance(attn_metadata, AscendSparseAttentionMetadata):
             raise RuntimeError(
                 "Ascend sparse attention requires AscendSparseAttentionMetadata"
             )
+        if attn_metadata.num_steps is not None and not 0 <= attn_metadata.current_timestep < attn_metadata.num_steps:
+            raise ValueError("MindIE sparse step index is outside the actual checkpoint schedule")
         if query.numel() == 0:
             return torch.empty_like(query)
         if (
