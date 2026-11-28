@@ -1140,7 +1140,10 @@ def _sample_to_uint8_frames(sample: Any) -> list[Any]:
     """return numpy frames in THCW format"""
     if isinstance(sample, torch.Tensor):
         # sample is raw tensor
-        if sample.device.type == "npu" and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1":
+        if (
+            sample.device.type == "npu"
+            and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1"
+        ):
             from .npu_frame_transfer import iter_npu_frames
 
             return list(iter_npu_frames(sample))
@@ -1471,6 +1474,26 @@ def save_outputs(
                         output_compression=output_compression,
                         x264_preset=x264_preset,
                     )
+                if (
+                    not direct_saved
+                    and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1"
+                ):
+                    tensor, waveform = _split_sample_audio(sample)
+                    if isinstance(tensor, torch.Tensor) and tensor.device.type == "npu":
+                        from .npu_frame_transfer import NpuFrameStream
+
+                        materialized = MaterializedOutput(
+                            frames=NpuFrameStream(tensor), fps=fps, audio=waveform
+                        )
+                        save_materialized_output(
+                            materialized,
+                            data_type,
+                            save_file_path,
+                            audio_sample_rate=audio_sample_rate,
+                            output_compression=output_compression,
+                            x264_preset=x264_preset,
+                        )
+                        direct_saved = True
                 if direct_saved:
                     if samples_out is not None:
                         samples_out.append(sample)

@@ -976,6 +976,13 @@ class MiniMaxH3DecodingStage(DecodingStage):
                 except BaseException:
                     if stream is not None:
                         stream.abort()
+                    if audio_job is not None:
+                        audio_job.cancel()
+                        if not audio_job.cancelled():
+                            try:
+                                audio_job.result()
+                            except BaseException:
+                                pass
                     raise
                 if output_file_paths is None:
                     # callbacks borrow slices of decoded; only the final output owns it

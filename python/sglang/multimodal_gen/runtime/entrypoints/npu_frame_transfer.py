@@ -49,3 +49,25 @@ def iter_npu_frames(sample, max_bytes=32 * 1024**2):
     finally:
         for host, owned_device, done in pending:
             done.synchronize()
+
+
+class NpuFrameStream:
+    """Replayable bounded frame source for encoder retries."""
+
+    def __init__(self, sample):
+        self.sample = sample
+
+    def __len__(self):
+        return self.sample.shape[1] if self.sample.ndim == 4 else 1
+
+    def __iter__(self):
+        return iter_npu_frames(self.sample)
+
+    def __getitem__(self, index):
+        if index != 0:
+            raise IndexError(index)
+        source = iter(self)
+        try:
+            return next(source)
+        finally:
+            source.close()
