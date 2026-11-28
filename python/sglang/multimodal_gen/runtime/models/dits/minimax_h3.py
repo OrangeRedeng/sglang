@@ -1175,7 +1175,11 @@ def _minimax_h3_laser_sp8_padding(
     local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
 ) -> bool:
     return (
-        (local_heads, tp_size, ulysses_size, ring_size) == (28, 2, 8, 1)
+        tp_size in (1, 2, 4, 8)
+        and local_heads * tp_size == 56
+        and ring_size == 1
+        and ulysses_size > 1
+        and local_heads % ulysses_size != 0
         and os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
         and current_platform.is_npu()
     )
@@ -1215,9 +1219,12 @@ def _minimax_h3_attention_core_impl(
     )
     if pad_heads:
         # Equal head shards keep the existing Ulysses collectives usable.
-        q, k, v = (nn.functional.pad(tensor, (0, 0, 0, 4)) for tensor in (q, k, v))
+        padding = (-local_heads) % get_ulysses_ctx()[0]
+        q, k, v = (
+            nn.functional.pad(tensor, (0, 0, 0, padding)) for tensor in (q, k, v)
+        )
 
-    if ulysses_active and not ring_active and gate_compress is None and not pad_heads:
+    if ulysses_active and not ring_active and gate_compress is None:
         pipeline_kwargs = dict(
             cu_seqlens=cu_seqlens,
             cu_seqlens_host=cu_seqlens_host,
@@ -1238,7 +1245,7 @@ def _minimax_h3_attention_core_impl(
                 attention, q, k, v, **pipeline_kwargs
             )
         if out is not None:
-            return out
+            return out[:, :local_heads].contiguous() if pad_heads else out
 
     if ulysses_active:
         q, k, v = _usp_input_all_to_all_packed_qkv(q, k, v)
