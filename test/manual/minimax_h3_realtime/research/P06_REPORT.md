@@ -21,3 +21,7 @@ python test/manual/minimax_h3_realtime/research/h3_chunks.py /operator/P06-three
 Warm separately and retain at least three complete matched repeats. Use existing B0/W0R/W1/global-local launcher cases for the separate step-major lane. Chunk client responses still label executed_nfe unverified until correlated all-rank server receipts are collected; never substitute requested_steps_per_chunk or sum of chunk times. No historical client/server boundary speedup is calculated.
 
 Remaining: server-managed continuation where supported, per-token exposure accounting, actual conditioning hit/transfer evidence, deterministic regression execution, multi-prompt seam/audio review and matched A3 E2E. Hardware/checkpoint/software inventory unavailable locally. Existing LLLL remains quality-unaccepted. This prototype is not an accepted latency candidate and does not block P10. A5 validation remains later.
+
+## Corrective increment
+
+Optional stitch_raw trims and concatenates raw server clips in one final encode. Server-managed continuation still needs a server request/session API carrying boundary RGB or latent state and immutable checkpoint identity. Static inspection only. No execution validation.
