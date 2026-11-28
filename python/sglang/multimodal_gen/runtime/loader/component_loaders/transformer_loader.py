@@ -449,6 +449,21 @@ class TransformerLoader(OnlineQuantizationComponentLoader):
                     "MiniMax H3 AdaLN cache requires --model-variant fl2va or ref2va"
                 )
             init_params["adaln_cache_path"] = adaln_cache_path
+            if current_platform.is_npu():
+                from sglang.multimodal_gen.runtime.models.dits.minimax_h3_adaln_cache import (
+                    adaln_checkpoint_digest,
+                )
+
+                if (
+                    not safetensors_list
+                    or dit_config.arch_config.checkpoint_uses_diffusers_layout
+                ):
+                    raise ValueError(
+                        "NPU AdaLN sidecars require a native safetensors checkpoint"
+                    )
+                init_params["adaln_checkpoint_digest"] = adaln_checkpoint_digest(
+                    safetensors_list
+                )
             init_params["adaln_cache_model_variant"] = (
                 component_server_args.model_variant
             )

@@ -14,6 +14,10 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import safe_open, save_file
 
+from sglang.multimodal_gen.runtime.models.dits.minimax_h3_adaln_cache import (
+    adaln_checkpoint_digest,
+)
+
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.denoise_loop import (
     MINIMAX_H3_AUDIO_REF_COND_TIMESTEP,
     MINIMAX_H3_IMGVID_COND_TIMESTEP,
@@ -71,6 +75,7 @@ def _parse_args() -> argparse.Namespace:
         help="Override the scheduler-derived timestep plan.",
     )
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--tp-size", type=int, default=1)
     return parser.parse_args()
 
 
@@ -154,9 +159,32 @@ def main() -> None:
     mode_variant = _MODE_VARIANTS[args.mode]
     if args.model_variant != mode_variant:
         raise ValueError(f"--mode {args.mode} requires {mode_variant}")
+    if args.device.split(":")[0] == "npu":
+        import torch_npu  # noqa: F401
+
     device = torch.device(args.device)
-    if device.type != "cuda" or not torch.cuda.is_available():
-        raise ValueError("MiniMax H3 AdaLN cache must be built on CUDA")
+    if (
+        device.type not in ("cuda", "npu")
+        or not torch.get_device_module(device).is_available()
+    ):
+        raise ValueError("MiniMax H3 AdaLN builder needs CUDA or NPU")
+    if args.tp_size < 1 or any(
+        width % args.tp_size for width in (_BLOCK_PARAM_WIDTH, _FINAL_PARAM_WIDTH)
+    ):
+        raise ValueError("TP size must divide both AdaLN projection widths")
+
+    def project(inputs, weight, bias):
+        if args.tp_size == 1:
+            return F.linear(inputs, weight, bias)
+        return torch.cat(
+            [
+                F.linear(inputs, shard, shard_bias)
+                for shard, shard_bias in zip(
+                    weight.chunk(args.tp_size), bias.chunk(args.tp_size)
+                )
+            ],
+            dim=-1,
+        )
 
     index_path = args.transformer_path / "model.safetensors.index.json"
     with index_path.open() as f:
@@ -226,7 +254,7 @@ def main() -> None:
             for plan_index, adaln_input in enumerate(adaln_inputs):
                 plan_length = adaln_input.shape[0]
                 block_params[plan_index, :plan_length, index].copy_(
-                    F.linear(adaln_input, weight, bias).cpu()
+                    project(adaln_input, weight, bias).cpu()
                 )
 
         prefix = "final_layer.adaln_proj.linear"
@@ -245,7 +273,7 @@ def main() -> None:
         for plan_index, adaln_input in enumerate(adaln_inputs):
             plan_length = adaln_input.shape[0]
             final_params[plan_index, :plan_length].copy_(
-                F.linear(adaln_input, weight, bias).cpu()
+                project(adaln_input, weight, bias).cpu()
             )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -260,6 +288,11 @@ def main() -> None:
         metadata={
             "format_version": "2",
             "model_variant": args.model_variant,
+            "projection_device": device.type,
+            "tp_size": str(args.tp_size),
+            "checkpoint_sha256": adaln_checkpoint_digest(
+                [args.transformer_path / name for name in set(weight_map.values())]
+            ),
         },
     )
 

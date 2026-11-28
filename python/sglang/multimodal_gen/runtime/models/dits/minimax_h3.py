@@ -2976,9 +2976,12 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             stats["hits"] += 1
             outputs, ready = cached
             if ready is not None:
-                torch.get_device_module(adaln_input.device).current_stream(
+                stream = torch.get_device_module(adaln_input.device).current_stream(
                     adaln_input.device
-                ).wait_event(ready)
+                )
+                stream.wait_event(ready)
+                for output in outputs:
+                    output.record_stream(stream)
         size = sum(t.numel() * t.element_size() for t in outputs)
         budget = 256 * 1024**2
 
@@ -3001,7 +3004,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         if get_tp_world_size() > 1:
             outputs = tensor_model_parallel_all_gather(torch.stack(outputs))
             stats["gathers"] += 1
-        if is_npu:
+        if (
+            is_npu
+            and os.getenv("SGLANG_H3_ADALN_MEMO_STATS") == "1"
+            and (stats["hits"] + stats["misses"]) % 64 == 0
+        ):
             logger.info(
                 "H3 AdaLN memo rank=%s tp=%s counters=%s resident_bytes=%s",
                 self.blocks[0].adaln_proj.linear.tp_rank,
@@ -3100,6 +3107,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         quant_config: QuantizationConfig | None = None,
         adaln_cache_path: str | None = None,
         adaln_cache_model_variant: str | None = None,
+        adaln_checkpoint_digest: str | None = None,
         adaln_weight_files: list[str] | None = None,
         adaln_plan_width: int = MINIMAX_H3_ADALN_MAX_PLAN_WIDTH,
         adaln_max_plans: int = 64,
@@ -3127,6 +3135,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             raise ValueError(
                 "MiniMax H3 pruned curve checkpoints cannot use a separate AdaLN cache"
             )
+        self._adaln_checkpoint_digest = adaln_checkpoint_digest
         self._adaln_precomputed = (
             adaln_cache_path is not None or adaln_weight_files is not None
         )
@@ -3440,7 +3449,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 f"rope.inv_freq must stay fp32 after load, got {rope_inv_freq.dtype}."
             )
         if self.adaln_cache is not None:
-            self.adaln_cache.load(self.video_patch_proj.weight.device)
+            self.adaln_cache.load(
+                self.video_patch_proj.weight.device,
+                checkpoint_digest=self._adaln_checkpoint_digest,
+                tp_size=get_tp_world_size(),
+            )
 
     def _time_embedding(
         self, timesteps: torch.Tensor, endpoint_timesteps: torch.Tensor | None = None

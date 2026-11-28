@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import struct
 from collections import OrderedDict
@@ -364,6 +365,15 @@ def _allocate_host_slab(
     return torch.empty((0, page_numel), dtype=_BF16_DTYPE), False, 0
 
 
+def adaln_checkpoint_digest(files):
+    digest = hashlib.sha256()
+    for file in sorted(files, key=lambda path: os.path.basename(path)):
+        digest.update(os.path.basename(file).encode() + b"\0")
+        with open(file, "rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
 def _all_ranks_min(value: int, *, device: torch.device) -> int:
     """Every rank must run the same tier capacity or build()'s collectives
     desynchronize; MIN over the world group is the conservative agreement."""
@@ -374,7 +384,7 @@ def _all_ranks_min(value: int, *, device: torch.device) -> int:
     probe = torch.tensor(
         [value],
         dtype=torch.int64,
-        device=device if device.type == "cuda" else "cpu",
+        device=device if device.type in ("cuda", "npu") else "cpu",
     )
     probe = get_world_group().all_reduce(probe, op=torch.distributed.ReduceOp.MIN)
     return int(probe.item())
@@ -439,7 +449,7 @@ class MiniMaxH3AdalnCache(nn.Module):
         self.stats = MiniMaxH3AdalnCacheStats()
         self.rebuilds = 0
 
-    def load(self, device: torch.device) -> None:
+    def load(self, device: torch.device, *, checkpoint_digest=None, tp_size=1) -> None:
         if self.path is None:
             self._allocate(device)
             if self.host_cache_bytes > 0:
@@ -460,6 +470,15 @@ class MiniMaxH3AdalnCache(nn.Module):
             if metadata.get("format_version") != self._FORMAT_VERSION:
                 raise ValueError(
                     "MiniMax H3 AdaLN cache has an unsupported or missing format_version"
+                )
+            if device.type == "npu" and (
+                not checkpoint_digest
+                or metadata.get("checkpoint_sha256") != checkpoint_digest
+                or metadata.get("projection_device") != "npu"
+                or metadata.get("tp_size") != str(tp_size)
+            ):
+                raise ValueError(
+                    "NPU AdaLN sidecar must match checkpoint, backend and TP size"
                 )
             cache_variant = metadata.get("model_variant")
             if self.model_variant is not None and cache_variant != self.model_variant:
@@ -753,7 +772,13 @@ class MiniMaxH3AdalnCache(nn.Module):
     ) -> None:
         with ExitStack() as stack:
             handles = [
-                stack.enter_context(safe_open(f, framework="pt", device=str(device)))
+                stack.enter_context(
+                    safe_open(
+                        f,
+                        framework="pt",
+                        device="cpu" if device.type == "npu" else str(device),
+                    )
+                )
                 for f in self.weight_files
             ]
             index = {name: h for h in handles for name in h.keys()}
@@ -767,7 +792,7 @@ class MiniMaxH3AdalnCache(nn.Module):
                     tensor = index[name].get_slice(name)[start : start + shard]
                 if self.precision == "fp32":
                     tensor = tensor.float()
-                return tensor
+                return tensor.to(device)
 
             def project(adaln_input: torch.Tensor, weight, bias) -> torch.Tensor:
                 out = nn.functional.linear(adaln_input, weight, bias)
