@@ -768,8 +768,14 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
 
     def forward(self, batch: Req, server_args: ServerArgs) -> Req:
         self._maybe_toggle_quality_fusions(batch)
-        with self._offload_for_torch_compile_warmup(batch):
-            return self._forward_native(batch, server_args)
+        try:
+            with self._offload_for_torch_compile_warmup(batch):
+                return self._forward_native(batch, server_args)
+        finally:
+            for name in ("transformer", "transformer_2"):
+                model = getattr(self, name, None)
+                if model is not None and hasattr(model, "finish_adaln_request"):
+                    model.finish_adaln_request()
 
     def _forward_native(self, batch: Req, server_args: ServerArgs) -> Req:
         from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.constants import (

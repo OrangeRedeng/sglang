@@ -11,6 +11,7 @@ import itertools
 import math
 import os
 import hashlib
+from contextvars import ContextVar
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -2810,7 +2811,10 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         """
         cache = self.adaln_cache
         if cache is None:
-            self.__dict__.pop("_adaln_request_plans", None)
+            context = self.__dict__.setdefault(
+                "_adaln_request_context", ContextVar("h3_adaln_request", default=None)
+            )
+            context.set(None)
             if (
                 os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "1"
                 and self.video_patch_proj.weight.device.type == "npu"
@@ -2822,20 +2826,48 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
                 with lock, torch.no_grad():
                     schedule = tuple(_adaln_plan_key(t) for t in step_timesteps)
+                    tensors = [
+                        tensor
+                        for block in self.blocks
+                        if block.adaln_proj is not None
+                        for tensor in block.adaln_proj.parameters()
+                    ]
+                    tensors.extend(self.time_embedder.parameters())
+                    revision = (
+                        conditioning_weights_epoch(),
+                        tuple(
+                            (
+                                t.data_ptr(),
+                                None if t.is_inference() else t._version,
+                                t.dtype,
+                                t.device,
+                            )
+                            for t in tensors
+                        ),
+                    )
+                    identity = (schedule, revision, get_tp_world_size())
+                    previous = self.__dict__.get("_adaln_prepared_schedule")
+                    hit = previous is not None and previous[0] == identity
                     if get_tp_world_size() > 1:
                         fingerprint = int.from_bytes(
                             hashlib.sha256(repr(schedule).encode()).digest()[:7], "big"
                         )
                         token = torch.tensor(
-                            [fingerprint],
+                            [fingerprint, int(hit)],
                             dtype=torch.int64,
                             device=self.video_patch_proj.weight.device,
                         )
-                        votes = tensor_model_parallel_all_gather(token)
-                        if not bool(torch.all(votes == fingerprint)):
+                        votes = tensor_model_parallel_all_gather(token).reshape(-1, 2)
+                        hit = bool(torch.all(votes[:, 1] == 1))
+                        if not bool(torch.all(votes[:, 0] == fingerprint)):
                             raise RuntimeError(
                                 "AdaLN TP ranks prepared different complete schedules"
                             )
+                    if hit:
+                        context.set(previous[1])
+                        return None
+                    self.__dict__.pop("_adaln_prepared_schedule", None)
+                    self.__dict__.pop("_adaln_memo", None)
                     self._adaln_preparing = True
                     plans = {}
                     used_bytes = 0
@@ -2866,11 +2898,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                             ready.record(
                                 torch.get_device_module(device).current_stream(device)
                             )
-                            self._adaln_request_plans = (
-                                conditioning_weights_epoch(),
-                                plans,
-                                ready,
-                            )
+                            prepared = (conditioning_weights_epoch(), plans, ready)
+                            self._adaln_prepared_schedule = (identity, prepared)
+                            context.set(prepared)
                     finally:
                         self._adaln_preparing = False
             return None
@@ -2889,6 +2919,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
 
             cache.build(step_timesteps, embed=embed, keys=keys)
         return cache.resolve_slots(step_timesteps, keys=keys)
+
+    def finish_adaln_request(self):
+        context = self.__dict__.get("_adaln_request_context")
+        if context is not None:
+            context.set(None)
 
     def validate_lora_layers(self, layer_names: list[str]) -> None:
         if self._adaln_precomputed:
@@ -2951,7 +2986,8 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
     def _adaln_memo_params(self, adaln_input, timestep_bits):
         if torch.compiler.is_compiling():
             return None
-        prepared = self.__dict__.get("_adaln_request_plans")
+        context = self.__dict__.get("_adaln_request_context")
+        prepared = context.get() if context is not None else None
         if prepared is not None and prepared[0] == conditioning_weights_epoch():
             outputs = prepared[1].get(timestep_bits)
             if outputs is not None:
@@ -3055,7 +3091,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             tuple(block.adaln_proj.linear.tp_rank for block in self.blocks),
         )
         cached = entries.pop(key, None)
-        if get_tp_world_size() > 1:
+        if getattr(self, "_adaln_preparing", False):
+            cached = None
+        if get_tp_world_size() > 1 and not getattr(self, "_adaln_preparing", False):
             identity = (
                 timestep_bits,
                 tuple(adaln_input.shape),
