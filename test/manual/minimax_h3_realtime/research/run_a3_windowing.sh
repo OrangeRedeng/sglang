@@ -112,6 +112,12 @@ if [[ -v H3_RING_SIZE ]]; then
         exit 2
     fi
 fi
+# H3_LASER16 reshapes the 16-device topology to TP2/Ulysses8 before any
+# validation or TP/Ulysses derivation; explicit padding is opted in.
+if [[ ${H3_LASER16:-0} == 1 && "$devices" == 16 ]]; then
+    ring=1; attention=laser_attn
+    export SGLANG_H3_LASER_SP8_PAD_HEADS=1
+fi
 # Ulysses size is SP divided by ring; both must divide their extent exactly.
 if (( devices % sp != 0 || sp % ring != 0 )); then
     echo "Invalid topology: devices=$devices SP=$sp ring=$ring " \
@@ -130,12 +136,6 @@ fi
 if [[ ! -v SGLANG_H3_LASER_SP8_PAD_HEADS ]]; then
     export SGLANG_H3_LASER_SP8_PAD_HEADS=0
 fi
-duration=15
-default_prompt="Currious raccoon"
-if [[ ${H3_LASER16:-0} == 1 && "$devices" == 16 ]]; then
-    ring=1; attention=laser_attn
-    export SGLANG_H3_LASER_SP8_PAD_HEADS=1
-fi
 visible=${ASCEND_RT_VISIBLE_DEVICES:-$(seq -s, 0 "$((devices - 1))")}
 if [[ "$case_id" == B3 ]]; then visible=${H3_B3_DEVICES:-0,1,2,3}; fi
 if [[ -v H3_ATTENTION_BACKEND ]]; then
@@ -153,13 +153,6 @@ fi
 if [[ "$attention" == ascend_sparse_attn && ! -v H3_ATTENTION_CONFIG ]]; then
     echo "Supply the sparse policy explicitly, including the dense step counts." >&2
     exit 2
-fi
-if [[ ${SGLANG_H3_LASER_SP8_PAD_HEADS:-0} == 1 ]]; then
-    IFS=, read -r -a laser_devices <<< "$visible"
-    if [[ ${#laser_devices[@]} != 16 ]]; then
-        echo "Laser SP8 requires 16 visible Ascend devices." >&2
-        exit 2
-    fi
 fi
 output="${2:-/home/swx1199799/h3-a3}-$case_id-$(TZ=Europe/Moscow date +%H%M%S-%Y%m%d)"
 
@@ -364,7 +357,12 @@ pad_configured = os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
 # Same constraints as the runtime gate in minimax_h3.py: padding executes
 # only for the Laser backend on a 56-global-head topology with the joint
 # divisibility rule over Ulysses (= SP/ring) and the alignment binding point.
-laser_eligible = attention == "laser_attn" and tp in (1, 2, 4, 8) and 56 % tp == 0
+laser_eligible = (
+    attention == "laser_attn"
+    and ring == 1
+    and tp in (1, 2, 4, 8)
+    and 56 % tp == 0
+)
 local_heads = 56 // tp if laser_eligible else None
 ulysses = sp // ring
 moduli = []
@@ -388,9 +386,9 @@ laser_topology = dict(
     backend=attention,
     pad_configured=pad_configured,
     head_align=align_value, head_align_point=align_point,
-    # Actually executed by the runtime gate; equals configured_padding only
-    # when the backend and topology are eligible for the padded path.
-    executed_padding=configured_padding if laser_eligible else 0,
+    # Expected from the runtime gate's constraints; until actual runtime
+    # execution counters confirm it, this is an expectation, not evidence.
+    expected_padding=configured_padding if laser_eligible else 0,
     configured_padding=configured_padding,
 )
 comparison = dict(
