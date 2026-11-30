@@ -185,6 +185,9 @@ def record_precision_map(model, directory, load_started, before):
                 statistics[group] = {
                     "step": int(metadata["step"]),
                     "rank": rank,
+                    "night_contract": json.loads(os.environ["SGLANG_H3_NIGHT_CONTRACT"])
+                    if os.getenv("SGLANG_H3_NIGHT_CONTRACT")
+                    else None,
                     "modality": group,
                     "rows": x.shape[0],
                     "normalized_l2": (

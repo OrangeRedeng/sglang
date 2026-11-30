@@ -141,6 +141,15 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
             self.decoder_tile_batch = (
                 min(config.decoder_tile_batch, 2) if config.decoder_tile_batch else 2
             )
+            research_batch = os.getenv("SGLANG_H3_NIGHT_TILE_BATCH")
+            if research_batch is not None:
+                if research_batch not in ("4", "8") or config.decoder_tile_batch != int(
+                    research_batch
+                ):
+                    raise ValueError(
+                        "Phase9 tile batching requires exact admitted TileBatch4/8 configuration"
+                    )
+                self.decoder_tile_batch = int(research_batch)
             self.window_batch = 1
             register_vae_fast_path_gate(self, self._sgl_gate)
             logger.info(

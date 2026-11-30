@@ -20,7 +20,13 @@
     "S03",
     "S04",
     "S05",
-    "S02C"
+    "S02C",
+    "A3OFF",
+    "A3ON",
+    "A4OFF",
+    "A4ON",
+    "T04",
+    "T08"
   ],
   "case_env": {
     "S01": {
@@ -33,6 +39,24 @@
     },
     "S02C": {
       "H3_SEAM_POLICY": "shifted"
+    },
+    "A3OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A3ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "A4OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A4ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "T04": {
+      "H3_TILE_BATCH": "4"
+    },
+    "T08": {
+      "H3_TILE_BATCH": "8"
     }
   }
 }
