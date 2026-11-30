@@ -359,7 +359,7 @@ def test_reduced_manifest_has_seventeen_slots(monkeypatch):
     manifest = json.loads((research / "r5_campaign.json").read_text())
     r5_campaign.validate_manifest(manifest)
     assert sum(len(manifest[f"stage{i}"]) for i in range(1, 5)) == 17
-    assert len(manifest["stage1"]) == len(manifest["stage3"]) == 6
+    assert len(manifest["stage1"]) == 6 and len(manifest["stage3"]) == 7
     assert [x["config"]["chunk_frames"] for x in manifest["stage2"]] == [107, 90]
 
 
@@ -424,9 +424,46 @@ def test_full_campaign_dependency_resolution_without_hardware(tmp_path, monkeypa
     state = json.loads(state_path.read_text())
     assert state["complete"]
     assert "C4" in calls and "C5" in calls
-    assert state["cases"]["INT8"]["status"] == "skipped"
+    assert "INT8" not in state["cases"]
+    assert "PRLL_WP2" in calls and "PRLL_WP4" in calls
+    assert state["topology_winners"]["WP2"][0]["config"]["wp"] == 2
+    assert state["topology_winners"]["WP4"][0]["config"]["wp"] == 4
+    assert state["cases"]["PLLR"]["config"]["wp"] == 2
+    assert state["cases"]["V2444"]["config"]["wp"] == 2
+    assert state["cases"]["V2444"]["config"]["counts"] == "2444"
     assert len([x for x in calls if x.startswith("REPEAT-")]) == 3
     assert len([x for x in calls if not x.startswith("REPEAT-")]) <= 17
     before = calls.copy()
     r5_campaign.execute(manifest_path, context_path, state_path)
     assert calls == before
+
+
+def test_missing_family_falls_back_without_becoming_prll(monkeypatch):
+    research = (
+        Path(__file__).resolve().parents[5] / "test/manual/minimax_h3_realtime/research"
+    )
+    monkeypatch.syspath_prepend(str(research))
+    import r5_campaign
+
+    parent = dict(config=dict(tp=1, sp=8, wp=2, policy="LLLL", windows=4))
+    monkeypatch.setattr(
+        r5_campaign,
+        "best",
+        lambda *args, **kwargs: (
+            [] if kwargs.get("wp") == 4 or kwargs.get("names") == set() else [parent]
+        ),
+    )
+    cfg = r5_campaign.select_quality(
+        dict(_selector="wp4", _overrides=dict(policy="PRLL"), _fallback="1444"),
+        dict(cases={}),
+        {},
+    )
+    assert cfg["counts"] == "1444" and cfg["policy"] == "LLLL"
+    assert (
+        r5_campaign.select_quality(
+            dict(_selector="prll", _overrides=dict(policy="PLLR")),
+            dict(cases={"PRLL_WP4": dict(config=cfg)}),
+            {},
+        )
+        is None
+    )

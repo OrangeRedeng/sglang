@@ -1,12 +1,12 @@
 {
-  "version": 2,
+  "version": 3,
   "max_new_configurations": 17,
   "deadline_seconds": 43200,
   "stage_limits": [
     6,
     2,
-    6,
-    3,
+    7,
+    2,
     3
   ],
   "defaults": {
@@ -96,6 +96,7 @@
   "stage3": [
     {
       "id": "H15",
+      "selector": "topology",
       "config": {
         "video_halo": ".15",
         "video_blend": ".05"
@@ -103,42 +104,52 @@
     },
     {
       "id": "H25",
+      "selector": "topology",
       "config": {
         "video_halo": ".25",
         "video_blend": ".05"
       }
     },
     {
-      "id": "PRLL",
+      "id": "PRLL_WP2",
+      "selector": "wp2",
       "config": {
         "policy": "PRLL"
-      }
+      },
+      "fallback": "1444"
+    },
+    {
+      "id": "PRLL_WP4",
+      "selector": "wp4",
+      "config": {
+        "policy": "PRLL"
+      },
+      "fallback": "1444"
     },
     {
       "id": "PLLR",
+      "selector": "prll",
       "config": {
         "policy": "PLLR"
       }
     },
     {
       "id": "V2444",
+      "selector": "prll",
       "config": {
+        "policy": "LLLL",
         "counts": "2444"
       }
     },
     {
       "id": "ANCHOR",
+      "selector": "topology",
       "config": {
         "anchors": true
       }
     }
   ],
   "stage4": [
-    {
-      "id": "INT8",
-      "config": {},
-      "unsupported": "R5 WP and continuation protected INT8 remain unsupported without the existing matched Q0/NZ and human acceptance chain. Skip safely; never bypass gates."
-    },
     {
       "id": "TILE4",
       "config": {

@@ -174,6 +174,7 @@ def generate(state_path, context=None):
         rows.append(row)
     final = dict(
         complete=state.get("complete", False),
+        topology_winners=state.get("topology_winners", {}),
         cases=rows,
         acceptance="Performance candidates remain pending unless an exact-contract human media review accepts them. W8 LLLL is prohibited.",
     )

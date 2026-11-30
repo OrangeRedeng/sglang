@@ -48,13 +48,15 @@ def ledger(context):
     return latest_records(rows)
 
 
-def best(state, context, stages, limit=1):
+def best(state, context, stages, limit=1, wp=None, names=None):
     rows = {row.get("output"): row for row in ledger(context)}
     candidates = []
     for name, entry in state["cases"].items():
         row = rows.get(entry.get("output"))
         if (
             entry["stage"] in stages
+            and (wp is None or entry["config"].get("wp") == wp)
+            and (names is None or name in names)
             and row
             and performance_candidate(row, entry.get("contract"))
         ):
@@ -118,7 +120,7 @@ def comparable_c4(row, recipe, context):
 
 
 def validate_manifest(manifest):
-    limits = [6, 2, 6, 3]
+    limits = [6, 2, 7, 2]
     allowed = {(1, 8, 2), (8, 1, 2), (2, 4, 2), (1, 4, 4), (4, 1, 4), (2, 2, 4)}
     if any(
         tuple(item["config"][key] for key in ("tp", "sp", "wp")) not in allowed
@@ -381,9 +383,18 @@ def stage_cases(manifest, state, context, stage):
     if stage == 2:
         return [(item["id"], item["config"]) for item in manifest["stage2"]]
     if stage == 3:
-        winners = best(state, context, [1])
-    else:
-        winners = best(state, context, [1, 2, 3])
+        return [
+            (
+                item["id"],
+                dict(
+                    _selector=item["selector"],
+                    _overrides=item["config"],
+                    _fallback=item.get("fallback"),
+                ),
+            )
+            for item in manifest["stage3"]
+        ]
+    winners = best(state, context, [1, 2, 3])
     if not winners:
         return []
     if stage in (3, 4):
@@ -396,6 +407,30 @@ def stage_cases(manifest, state, context, stage):
         (f"REPEAT-F{i + 1}", dict(entry["config"], repeats=3))
         for i, entry in enumerate(best(state, context, [1, 2, 3, 4], 3))
     ]
+
+
+def select_quality(spec, state, context):
+    selector = spec["_selector"]
+    if selector in ("wp2", "wp4"):
+        winners = best(state, context, [1], wp=int(selector[-1]))
+    elif selector == "prll":
+        names = {
+            name
+            for name in ("PRLL_WP2", "PRLL_WP4")
+            if state["cases"].get(name, {}).get("config", {}).get("policy") == "PRLL"
+        }
+        winners = best(state, context, [3], names=names)
+    elif selector == "topology":
+        winners = best(state, context, [1])
+    else:
+        raise ValueError("Unknown quality candidate selector")
+    if winners:
+        return dict(winners[0]["config"], **spec["_overrides"])
+    if spec.get("_fallback") == "1444":
+        winners = best(state, context, [1])
+        if winners:
+            return dict(winners[0]["config"], policy="LLLL", counts="1444")
+    return None
 
 
 def execute(manifest_path, context_path, state_path):
@@ -485,8 +520,35 @@ def execute(manifest_path, context_path, state_path):
                     raise RuntimeError(
                         "Campaign deadline reached; durable progress retained"
                     )
+                if "_selector" in cfg:
+                    previous = state["cases"].get(name)
+                    if previous and previous.get("status") in (
+                        "passed",
+                        "reused",
+                        "skipped",
+                    ):
+                        continue
+                    cfg = (
+                        previous["config"]
+                        if previous
+                        else select_quality(cfg, state, context)
+                    )
+                    if cfg is None:
+                        state["cases"][name] = dict(
+                            stage=stage,
+                            config={},
+                            status="skipped",
+                            blocker="Required feasible topology or completed PRLL candidate unavailable",
+                        )
+                        atomic(state_path, state)
+                        continue
                 candidate(state, state_path, name, stage, cfg, context)
                 report(state_path, context)
+            if stage == 1:
+                state["topology_winners"] = {
+                    f"WP{wp}": best(state, context, [1], wp=wp) for wp in (2, 4)
+                }
+                atomic(state_path, state)
             if stage == 4:
                 for item in manifest["stage4"]:
                     if item.get("unsupported"):

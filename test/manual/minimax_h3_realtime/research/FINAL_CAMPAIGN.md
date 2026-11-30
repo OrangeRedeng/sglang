@@ -85,10 +85,10 @@ The final manifest has **at most 17 new configurations**:
   TP1/SP4/WP4, TP4/SP1/WP4 and TP2/SP2/WP4.
 - C4 (107 frames/chunk, guide overlap22) and C5 (90 frames/chunk, overlap22),
   using the existing native continuation path at TP2/SP8/WP1.
-- Six R5 cases on the fastest feasible screened topology: cosine halo .15/blend
-  .05, cosine halo .25/blend .05, PRLL, PLLR, 2444 and same-sigma global AV anchors.
-- Three final tuning slots: protected INT8 (safely skipped if unsupported),
-  VAE TileBatch4 and the best compatible combination.
+- Seven R5 cases: H15/H25 on the best feasible topology; PRLL separately on the
+  best WP2 and WP4 topologies; PLLR and 2444 on the better completed PRLL topology;
+  and same-sigma global AV anchors on the best feasible topology.
+- Two tuning slots: VAE TileBatch4 and the best compatible combination.
 
 Screening uses one HTTP warmup and one measured request. Diagnostic memory
 probes are separately labelled. Only the top three distinct promising contracts
@@ -131,12 +131,17 @@ packed row counts and duplicated rows are recorded. `counts` is independent of
 these schedules. `overlap` schedules apply to ordinary windows; explicit halo
 and blend replace their ordinary overlap geometry. R5 uses fixed seam centers.
 
-The tuning stage enables TileBatch4 only when the exact BF16 parent's runtime
-local tile counts permit it. Protected INT8 is explicitly skipped in this initial
-R5 campaign: the new WP/AdaLN/halo and continuation paths lack their required
-matched Q0, all-rank NZ and human acceptance chain. Existing Phase9 gates remain
-intact; the benchmark agent must not implement or debug that path to fill a slot.
-Packed exchange and TileBatch8 are excluded from this reduced campaign.
+WP2/WP4 winners are retained separately in durable state and the consolidated
+report. Quality candidates resolve serially, so PLLR/2444 use completed PRLL
+measurements, rather than the global LLLL winner. If a WP family is unavailable,
+its PRLL slot may substitute 1444 on the best available topology, with fresh
+memory admission. A 1444 fallback never qualifies as a PRLL winner. If no PRLL
+winner is available, dependent cases skip safely. Protected INT8 has no slot in
+this final manifest; no benchmark-agent code changes are required.
+
+TileBatch4 requires the exact BF16 parent's actual local tile ownership. Packed
+exchange and TileBatch8 are excluded. Existing runtime algorithms are unchanged
+by this final selection adjustment.
 
 ## Consolidated results and quality review
 
