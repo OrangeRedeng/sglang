@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 from typing import List, Union
 
 import numpy as np
@@ -439,6 +440,13 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         self, tiles, tile_indices, forward_fn, cls_agg=None, *, tile_batch: int = 1
     ):
         # tile_batch complete tiles per call, in order; 0 = all, 1 = the released recipe.
+        if os.getenv("SGLANG_H3_NIGHT_AUDIT") and forward_fn == self.decode:
+            previous = int(
+                os.getenv("SGLANG_H3_NIGHT_LOCAL_TILES", str(len(tile_indices)))
+            )
+            os.environ["SGLANG_H3_NIGHT_LOCAL_TILES"] = str(
+                min(previous, len(tile_indices))
+            )
         local = [tiles[index] for index in tile_indices]
         if not local:
             return []

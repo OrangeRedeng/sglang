@@ -19,7 +19,13 @@
     "H23",
     "H32",
     "H24",
-    "H42"
+    "H42",
+    "A3OFF",
+    "A3ON",
+    "A4OFF",
+    "A4ON",
+    "T04",
+    "T08"
   ],
   "case_env": {
     "H22": {
@@ -36,6 +42,24 @@
     },
     "H42": {
       "SGLANG_H3_HIERARCHICAL": "1"
+    },
+    "A3OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A3ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "A4OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A4ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "T04": {
+      "H3_TILE_BATCH": "4"
+    },
+    "T08": {
+      "H3_TILE_BATCH": "8"
     }
   }
 }

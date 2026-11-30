@@ -62,11 +62,12 @@ def test_empty_and_triple_geometry_rejected():
             n_window_ranges(*args)
 
 
-def test_eight_device_mask_rejected_before_source_or_manifest():
+def test_eight_device_mask_rejected_before_source_or_manifest(monkeypatch):
     path = (
         Path(__file__).resolve().parents[5]
         / "test/manual/minimax_h3_realtime/research/night_a3_case.py"
     )
+    monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location("night_a3_case", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

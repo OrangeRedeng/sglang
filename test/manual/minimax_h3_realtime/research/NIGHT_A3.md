@@ -1,92 +1,156 @@
-# Eight-A3 implementation handoff
+# Phase9 final pre-benchmark handoff
 
-Implementation only. No device run has been performed. BF16 or protected W8A8
-linear quantization only; Laser attention remains BF16. No MXFP/A5 activation.
+Implementation/static validation only. No hardware experiments were launched.
+Use exactly eight explicitly allocated Ascend A3 IDs in the existing validated
+container. BF16 and protected W8A8 linears only; no MXFP, A5 or WP8.
 
-Run in the existing validated A3 container with the exact branch SHA checked out.
-Keep context and output outside the checkout. Use the Phase8 checkpoint verifier;
-never substitute a model or prompt when its original receipt/ledger is missing.
-The adapter uses the existing launcher (real HTTP warmup + one measured saved AV
-request), tile batch 2, 362 frames, 1344x768, 24 FPS, seed 1101, FlashGen4's four
-rungs and shifts 12/3. Startup is separate. All new runtime controls are opt-in.
+The independent lane SHAs, supported cases and blockers are in `READY.json` on
+`research/h3-night-a3-handoff` under `research/night_a3_delivery/`. Check out the
+exact lane SHA; keep all context, receipts and output outside the checkout.
 
-Context JSON fields (operator supplies existing paths and exact identities):
+## Context and simple commands
 
-```json
-{
-  "source_sha": "<exact branch HEAD from READY.json>",
-  "devices": [0,1,2,3,4,5,6,7],
-  "soc": "Ascend910_9391",
-  "manifest": "/absolute/checkpoint/flashgen4-lightvae.json",
-  "manifest_sha256": "<checkpoint_contract.digest(manifest), not raw file hash>",
-  "checkpoint_receipt": "/absolute/checkpoint/verified.json",
-  "ledger": "/absolute/LEDGER.jsonl",
-  "prompt_request_id": "<original Phase8 request_id>",
-  "prompt_sha256": "<sha256 of exact UTF-8 prompt>",
-  "port": 30088,
-  "master_port": 30188
-}
-```
+Retain the existing context keys: `source_sha`, eight integer `devices`, A3 `soc`,
+`manifest`, canonical `manifest_sha256` (`checkpoint_contract.digest`),
+`checkpoint_receipt`, original Phase8 `ledger`, `prompt_request_id` and the exact
+`prompt_sha256`. No substitute prompt/model is permitted. Manifest validation
+and engine execution now use the same isolated research environment.
 
-Device IDs above illustrate the schema; use the eight IDs assigned by the user.
-If the original ledger uses another schema, export its identified row with
-`request_id` and the verbatim `prompt`; retain original evidence with the export.
-`--describe` validates source/checkpoint/prompt and prints resolved argv/env without
-accessing hardware. `--run` is for the later separately authorized device task.
+For a subsequent authorized run, add `allocation` with the exact `devices` and
+`exclusive=true`. `case_timeout_s` defaults to 3600 (maximum 14400); startup and
+request timeouts default to 1800 each. Ports are allocated afresh for each engine;
+HTTP, broker and rendezvous are checked separately. `--describe` never reads NPUs.
 
 ```bash
-python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B01 --context /absolute/context.json --output /absolute/results/B01 --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B03 --context /absolute/context.json --output /absolute/results/B03 --describe
 ```
 
-Replace B01 with a supported case in `night_a3_features.json`. B00/B01 native
-SP4/SP8; B02/B03 W3 SP4/SP8; G02/G04/G05/G06/G08 SP8 W2/4/5/6/8;
-C02/C03/C04 pure BF16 latent continuation. W2 overlap is full latent-time,
-W3+ is nominal-window-time; realized AV ranges are logged. Triple overlaps and
-empty exclusive regions are rejected. W2/W3 retain their original lerp ordering;
-W4+ use FP32 normalized prediction accumulation from immutable same-step state.
-C06 remains blocked by the reviewed 107-frame minimum guard.
+Only after separate hardware authorization, replace `--describe` with `--run`.
 
-O05/O15 and quantized winner cases require eligible ledger rows with exact
-`source_sha`, `manifest_sha256`, `devices`, `prompt_sha256`, `seed=1101`,
-`backend=laser_attn`, `tp`, `sp`, `wp`, `chunks=1`, `policy=LLLL`, `precision=BF16`,
-`windows`, positive finite `median_e2e_s`, `eligible=true`, `quality_reviewed=true`.
-No hardware quality/performance evidence is supplied by these static checks.
+## Bounded measured memory preflight — for the later benchmark task
 
-For Q0 add `--q0` to a BF16 case. For Q2/Q3 provide `q0_maps` in context: eight
-precision-map JSON paths, one for each rank from the exact source/checkpoint/
-placement. Q3 selects all four middle-block projections from this inventory.
-Require all selected ranks' actual npu_quant_matmul format29 dispatch receipts
-and matched quality before promotion; no silent quantization fallback is accepted.
-INT8 uses online AdaLN disabled, with matched BF16 controls.
-
-Remaining device gates: A3 identity and eight-ID mask; free HBM before admitting
-native/replicated models; actual Laser/SP8 dispatch; full real HTTP warmup;
-all-rank counters/quant receipts; finite outputs; ffprobe AV geometry/audio at
-32kHz; seams and audio/A-V alignment; multi-seed human quality review; actual peak
-HBM (post-request npu-smi is a snapshot only). No <=15s or quality claim is made.
-
-## R3 hierarchical lane
-
-H22/H23/H32, optional H24/H42 use pure BF16 SP8 with full clean AV guides
-replicated as conditioning in every inner window. Guide masks stay false,
-absolute native RoPE IDs and global noise slices are preserved, and only target
-predictions enter the fusion. The existing denoise loop performs four updates
-per chunk; there is one final native AV decode. The pinned native representation
-has separate reference/target rows at the overlap; both roles are retained.
-Synthetic W1 parity and guided W2/3/4, immutable-guide and cumulative 107/603
-coverage checks pass; real model guide interpretation/quality remains untested.
-C06, guide sweeps, hybrid INT8 and 30s stretch remain blocked/deferred.
+1. Confirm exclusive ownership of the assigned eight IDs and actual free HBM.
+   Start with a known feasible BF16 TP2/SP4 window control (B02) before TP1/SP8
+   replicas. Inspect checkpoint/residency and startup feasibility; do not invent
+   a one-byte/full-model budget or force offload to make admission pass.
+2. Describe the exact BF16 case with `--memory-probe --describe`. Record its
+   contract digest with `night_a3_contract.digest(result["contract"])`. The later
+   benchmark operator must explicitly admit that first controlled diagnostic by
+   adding `probe_admission={contract_sha256,devices,approved_by}` to context. This
+   records authorization/admission of a bounded probe; it asserts no budget.
+3. Only during the separately authorized benchmark task, run the same command
+   with `--memory-probe --run`. The supervised engine uses all eight allocated
+   IDs, one real HTTP warmup and one full saved-AV request. The wall-clock limit,
+   owned-group cleanup and fatal-error stop rules also apply to this first probe.
+4. Successful probes produce `memory-admission.json`: real all-rank allocator
+   peaks and 50ms device-free samples, checked against actual worker device
+   assignments. `observed_required_free_bytes` is an observed lower bound, not
+   a guaranteed budget or true device peak. Startup/transient external HBM is
+   not fully covered. Failed/incomplete probes generate no usable admission.
+5. `budget_review` starts as null. Review the actual measurement and startup/
+   external-allocation evidence; provide a named reviewer and eight justified
+   `required_free_bytes`, each at least its measured lower bound. Never fill
+   guessed values to unblock a queue. Unresolved bounds remain a blocker.
+6. Set context `memory_preflight` to that reviewed receipt's absolute filename.
+   Normal launches require an exact source/checkpoint/topology/precision/runtime
+   contract match and live free memory above every reviewed bound. Repeat the
+   probe/admission for changed topology, AdaLN, precision or TileBatch. WP uses
+   this same measured receipt, with its additional eight-A3 transport guards.
 
 ```bash
-python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H22 --context /absolute/r3-context.json --output /absolute/results/H22 --describe
-python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H23 --context /absolute/r3-context.json --output /absolute/results/H23 --describe
-python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H32 --context /absolute/r3-context.json --output /absolute/results/H32 --describe
+# Prepare only now; --run is for the later authorized task.
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B02 --context /absolute/context.json --output /absolute/results/B02-memory --memory-probe --describe
 ```
 
-Before any later `--run`, context also needs `memory_preflight`: exact
-`source_sha`, `manifest_sha256`, `case`, `devices` and `required_free_bytes`
-(eight positive integer budgets in mask order, including resident weights,
-components and scratch). The adapter compares every budget to live free HBM.
-Obtain validated budgets in the separately authorized device preflight; missing
-or mismatched budgets refuse launch. R4 additionally needs its detailed measured
-replica `memory_receipt`. `--describe` never probes hardware.
+After BF16 controls and all eight certified Q0 maps exist, the same measured
+probe is available for protected Q02/Q03 precision; Q03 retains the matched Q2
+human-acceptance gate. INT8 memory budgets are never borrowed from BF16.
+
+Memory probes are always diagnostic and never performance candidates or quality
+acceptance. Their full-forward allocator peak includes VAE; device samples are
+explicitly not a true device peak and do not establish quality/correctness.
+
+## Accepted optimizations and matched cases
+
+The Phase7/8 source implementations remain in place: rotary cache, FP32 residual
+rounding, window workspace, compact frame transfer, direct Laser/crop and fused
+modulation. The adapter restores Ulysses pipeline groups=2 and explicitly sets
+AdaLN memo=0. Cache-DiT, graph and compile stay off; default VAE TileBatch stays 2.
+Online AdaLN is varied only by matched BF16 controls: `A3OFF/A3ON` for SP8 W3 and
+`A4OFF/A4ON` for SP8 W4. Their remaining runtime settings are identical. Protected
+INT8 uses the matched AdaLN-OFF recipe until online INT8 dispatch is established.
+Existing SwiGLU producer fusion remains gated/off in these new quant recipes.
+
+`T04/T08` select a matched BF16 SP8 window/native candidate. For the selected
+BF16 chunk/hybrid/WP finalist, use its existing supported case ID with
+`--tile-batch 4` or `--tile-batch 8`. Both paths require a completed matched BF16
+control and a matching `tile_receipt` from its `tile-receipt.json`, including all
+rank ownership and enough effective local tiles on every active decode rank.
+Nominal global tile counts are insufficient. Insufficient local work blocks the
+case. Batch4/8 lifts the old NPU clamp only under the explicit admitted flag;
+quality=exact and unflagged baseline behavior are preserved. New memory admission
+is mandatory for the changed batch; no batching speedup is claimed.
+
+## Exact selection and quality gates
+
+`best_w` now selects performance candidates even while human quality is pending;
+it never labels those candidates accepted. Eligible rows must match exact source,
+checkpoint, IDs, prompt/seed, precision, scheduler, backend, overlap/seam, AdaLN,
+placement and runtime optimizations. Realized all-rank AV geometry is recorded:
+context/blend ranges, shifted plans, duplicated video/audio rows and overlap
+units. W2 uses full-latent-time overlap; W3+ uses nominal-window-time overlap.
+Chunk receipts retain exact cumulative AV/guide geometry.
+
+Every successful run creates `night-result.json` and atomically appends it to the
+ledger with `quality_status=pending`. Real HTTP warmup and measured requests must
+have complete rank geometry and exact physical scheduler/forward counts. Saved
+AV hashes and native 32kHz audio are checked. Q0 maps are certified only after
+completion and carry `night_contract`, `night_geometry` and its digest; old/raw
+maps without these fields cannot authorize Q2/Q3. All eight maps must agree.
+
+Q2/Q3 require exact BF16 geometry/runtime Q0 maps and real eight-rank format29
+npu_quant_matmul receipts. Q3 additionally requires matched Q2 actual-NZ evidence
+and explicit human acceptance. To record a review, append a complete copy of the
+run row with the new `quality_status`, plus `quality_review` containing decision,
+named human reviewer, contract digest, geometry digest and matching `media_sha256`.
+Only a real human review may set acceptance; do not fabricate one overnight.
+The latest review per immutable output supersedes earlier pending rows, including
+rejections. A partial/mismatched modern review fails closed. Legacy Phase8 prompt
+rows remain readable but cannot supply missing modern performance/quant evidence.
+
+Finite-tensor, actual backend dispatch, seams, audio/A-V alignment and multi-seed
+human quality gates remain required; file/counter/static checks do not replace them.
+
+## Serial queue, recovery and cleanup
+
+`night_a3_queue.py plan.json` only describes explicit entries. A later `--run`
+requires `deadline_seconds` (1..43200), a `cases` list of checkout/case/context/
+output entries, and a known-good `recovery` entry (checkout/case/context/output_root).
+Entries may set `tile_batch`. One queue and one eight-device server hold exclusive
+locks. Each engine gets fresh ports; context/output sidecars cannot be overwritten.
+
+Timeouts terminate the owned adapter gracefully so its launcher trap can stop
+its own server process group; bounded KILL follows if needed. PID/start-time
+receipts protect fallback cleanup. Missing ownership after a server-start marker,
+lost completion, cleanup/device-health failure, OOM, core errors and collective
+or request timeouts halt the queue. No system-wide kill or NPU reset occurs.
+Other failed requests get at most one known-good recovery engine before proceeding
+to independent cases; recovery failure halts. Unresolved admission/dependencies
+are skipped before starting hardware. All successful/failing launched cases keep
+status/logs and ledger entries. There is no unbounded automatic retry.
+
+## Communication proposal (deferred)
+
+Broadcast remains the WP control. Packed AV FP32 weighted numerator/denominator
+All-Reduce needs full-size accumulation buffers, exact disjoint ownership across
+corresponding TP/SP ranks, matching shifted/halo geometry, denominator reduction
+and fresh memory admission. It changes collective order and may increase bytes
+at WP2 despite reducing calls. This is not a small evidence-backed change before
+first device validation; no All-Reduce flag/kernel was enabled. Revisit on an
+independent gated branch after broadcast parity, actual HCCL and HBM measurements.
+
+## This branch
+
+Lane: R3. Supported adapter IDs: `B00`, `B01`, `B02`, `B03`, `G02`, `G04`, `G05`, `G06`, `G08`, `C02`, `C03`, `C04`, `O05`, `O15`, `H22`, `H23`, `H32`, `H24`, `H42`, `A3OFF`, `A3ON`, `A4OFF`, `A4ON`, `T04`, `T08`.
+
+H22/H23/H32 and optional H24/H42 retain full clean guides, target-only fusion and one final decode. No hybrid INT8 or small-frame guard relaxation.
