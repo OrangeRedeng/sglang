@@ -25,6 +25,7 @@ if [[ ${1:-} != --inside ]]; then
         SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT \
+        SGLANG_H3_LATENT_CONTINUATION SGLANG_H3_CONTINUATION_WINDOW_FRAMES SGLANG_H3_CONTINUATION_OVERLAP_FRAMES \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=("$key=${!key}")
@@ -288,6 +289,12 @@ if [[ ${H3_ADALN_ONLINE:-false} == true && -v H3_QUANT_CASE &&
     exit 2
 fi
 export SGLANG_H3_NPU_SWIGLU_QUANT="${SGLANG_H3_NPU_SWIGLU_QUANT:-0}"
+if [[ ! ${SGLANG_H3_LATENT_CONTINUATION:-0} =~ ^[01]$ ||
+      ( ${SGLANG_H3_LATENT_CONTINUATION:-0} == 1 &&
+        ( "$case_id" != B0 || "$family" != flashgen4 || "$steps" != 4 ||
+          ( -v H3_QUANT_CASE && "$H3_QUANT_CASE" != Q0 ) ) ) ]]; then
+    echo "Latent continuation requires FlashGen4 B0 with native BF16 or Q0." >&2; exit 2
+fi
 if [[ ! "$SGLANG_H3_NPU_SWIGLU_QUANT" =~ ^[01]$ ||
       ( "$SGLANG_H3_NPU_SWIGLU_QUANT" == 1 && ! "${H3_QUANT_CASE:-}" =~ ^Q[23]$ ) ]]; then
     echo "Dense SwiGLU INT8 fusion requires protected W8A8 Q2/Q3." >&2; exit 2
@@ -549,6 +556,11 @@ laser_topology = dict(
     configured_padding=configured_padding,
 )
 comparison = dict(
+    latent_continuation=dict(
+        enabled=os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1",
+        window_frames=int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
+        overlap_frames=int(os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES", "22")),
+    ),
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in (
@@ -642,6 +654,15 @@ elif mode == "global-local":
     policy = os.getenv("SGLANG_H3_WINDOW_POLICY", "G" * global_steps + "L" * (steps - global_steps))
 window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
 evaluations = steps + ((window_count - 1) * policy.count("L") if mode in ("local", "global-local") else 0)
+updates_expected = steps
+continuation_chunks = 0
+if os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1":
+    window = int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141"))
+    overlap = int(os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES", "22"))
+    frames = samples[0]["media"]["frames"]
+    continuation_chunks = 1 + max(0, math.ceil((frames - window) / (window - overlap)))
+    mode = "latent-continuation"
+    updates_expected = evaluations = steps * continuation_chunks
 explicit_rungs = os.getenv("SGLANG_H3_DENOISE_RUNGS")
 if explicit_rungs is None:
     grid = [1 - step / steps for step in range(steps + 1)]
@@ -654,22 +675,33 @@ pattern = re.compile(
 expected_ids = {sample["response"]["id"] for sample in samples if not sample["warmup"]}
 records = {}
 rank_counts = {request: {} for request in expected_ids}
+continuation_receipts = {request: {} for request in expected_ids}
+continuation_pattern = re.compile(r"H3 latent continuation request=(\S+) rank=(\d+) receipt=(\{.*\})")
 execution_pattern = re.compile(
     r"H3 denoise execution request=(\S+) rank=(\d+) scheduler_updates=(\d+) dit_evaluations=(\d+)"
 )
 for line in (out / "server.log").read_text().splitlines():
+    continuation = continuation_pattern.search(line) if continuation_chunks else None
+    if continuation and continuation[1] in expected_ids:
+        request, rank, data = continuation.groups()
+        receipt = ast.literal_eval(data)
+        chunks = continuation_receipts[request].setdefault(rank, {})
+        chunk = str(receipt["chunk"])
+        if chunk in chunks or (receipt["scheduler_updates"], receipt["dit_evaluations"]) != (steps, steps):
+            raise RuntimeError(f"Invalid/duplicate continuation receipt: {line}")
+        chunks[chunk] = receipt
     execution = execution_pattern.search(line)
     if execution and execution[1] in rank_counts:
         request, rank, updates, nfe = execution.groups()
         rank, updates, nfe = int(rank), int(updates), int(nfe)
-        if str(rank) in rank_counts[request] or (updates, nfe) != (steps, evaluations):
+        if str(rank) in rank_counts[request] or (updates, nfe) != (updates_expected, evaluations):
             raise RuntimeError(f"Invalid/duplicate per-rank execution counters: {line}")
         rank_counts[request][str(rank)] = dict(scheduler_updates=updates, dit_evaluations=nfe)
     match = pattern.search(line)
     if not match or match[4] not in expected_ids:
         continue
     if match[4] in records or match.group(1, 2, 3, 5) != (
-        mode, str(steps), str(evaluations), policy
+        mode, str(updates_expected), str(evaluations), policy
     ):
         raise RuntimeError(f"Unexpected denoising execution: {line}")
     for field, shift in ((6, float(sys.argv[3])), (7, float(sys.argv[4]))):
@@ -706,6 +738,15 @@ visible_devices = [int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVIC
 for request, counts in rank_counts.items():
     if set(counts) != {str(rank) for rank in range(len(visible_devices))}:
         raise RuntimeError(f"Incomplete per-rank execution counters for {request}")
+    if continuation_chunks:
+        receipts = continuation_receipts[request]
+        if receipts.keys() != counts.keys() or any(
+            set(chunks) != {str(i) for i in range(continuation_chunks)}
+            for chunks in receipts.values()
+        ):
+            raise RuntimeError(f"Incomplete per-rank continuation receipts for {request}")
+if continuation_chunks:
+    (out / "continuation.json").write_text(json.dumps(continuation_receipts, indent=2))
 (out / "execution_counts.json").write_text(json.dumps(dict(visible_devices=visible_devices, requests=rank_counts), indent=2))
 (out / "denoise.txt").write_text("\n".join(records.values()) + "\n")
 (out / "denoise_matches.json").write_text(json.dumps(records, indent=2))
