@@ -81,6 +81,17 @@ def run_latent_continuation(stage, batch, server_args):
     backend = (server_args.component_attention_backends or {}).get(
         "transformer", server_args.attention_backend
     ) or "fa"
+    hierarchical = os.getenv("SGLANG_H3_HIERARCHICAL", "0") == "1"
+    mode = os.getenv("SGLANG_H3_WINDOW_MODE")
+    if hierarchical and (
+        mode != "global-local"
+        or os.getenv("SGLANG_H3_WINDOW_POLICY") != "LLLL"
+        or os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1") != "1"
+        or os.getenv("SGLANG_H3_SEAM_POLICY", "shifted") not in ("fixed", "shifted")
+    ):
+        raise ValueError(
+            "Hierarchical continuation requires BF16 LLLL fixed/shifted WP1"
+        )
     if (
         backend.lower() not in ("fa", "laser_attn", "torch_sdpa")
         or server_args.pipeline_config.uses_subblock_attention(server_args)
@@ -91,7 +102,7 @@ def run_latent_continuation(stage, batch, server_args):
         or getattr(batch, "rollout", False)
         or batch.sampling_params.enable_spectrum
         or server_args.minimax_h3_ffn_active_fraction != 1.0
-        or os.getenv("SGLANG_H3_WINDOW_MODE")
+        or (mode and not hierarchical)
         or os.getenv("SGLANG_H3_QUANT_METHOD", "bf16") != "bf16"
         or os.getenv("SGLANG_H3_QUANT_CAPTURE")
         or os.getenv("SGLANG_H3_QUANT_REPLAY")
@@ -121,10 +132,9 @@ def run_latent_continuation(stage, batch, server_args):
         int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
         int(os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES", "22")),
     )
-    if (
-        ctx.audio_t != _audio_t(windows[-1].stop)
-        or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop)
-    ):
+    if ctx.audio_t != _audio_t(
+        windows[-1].stop
+    ) or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop):
         raise ValueError(
             "Prepared AV grid differs from cumulative continuation coverage"
         )
@@ -271,9 +281,34 @@ def run_latent_continuation(stage, batch, server_args):
                 stage.check_cancelled(batch)
                 stage.step_profile()
 
+            inner = None
+            if hierarchical:
+                from .hierarchical import HierarchicalPredictions
+
+                def prepare_branch(branch):
+                    _precompute_refined_prompt_embeds(
+                        model, branch, device=device, shared_conditioning=emb
+                    )
+                    _precompute_rope_cache(model, branch, device=device)
+
+                inner = HierarchicalPredictions(
+                    packed,
+                    emb["hidden_states"],
+                    latent_shape=(vt, ctx.latent_h, ctx.latent_w),
+                    audio_t=a1 - a0,
+                    guide_video_t=overlap_v,
+                    guide_audio_t=overlap_a,
+                    sigmas=dict(video=sigmas_v, audio=sigmas_a),
+                    overlap=float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", ".08")),
+                    count=int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2")),
+                    device=device,
+                    prepare_branch=prepare_branch,
+                    shifted=os.getenv("SGLANG_H3_SEAM_POLICY", "shifted") == "shifted",
+                )
             video, audio = minimax_h3_denoise_loop(
                 model=model,
                 model_forward=forward,
+                window_forward=partial(inner.predict, forward) if inner else None,
                 positive=positive,
                 initial_video_rows=initial_v,
                 initial_audio_rows=initial_a,
@@ -302,6 +337,14 @@ def run_latent_continuation(stage, batch, server_args):
                 media_origin=float(emb["text_len"]) + window.start * (40.0 / 24.0),
                 committed_video_t=committed_v,
                 committed_audio_t=committed_a,
+                window_count=int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2"))
+                if hierarchical
+                else 1,
+                inner_ranges={
+                    offset: plan.ranges for offset, plan in inner.plans.items()
+                }
+                if inner
+                else None,
                 scheduler_updates=updates,
                 dit_evaluations=evaluations,
                 blocks_per_forward=block_counts,
@@ -333,7 +376,7 @@ def run_latent_continuation(stage, batch, server_args):
                 local_main_process_only=False,
             )
             # Release this packed workspace before allocating the next one.
-            del positive, initial_v, initial_a, video, audio, target_v, target_a
+            del positive, initial_v, initial_a, video, audio, target_v, target_a, inner
         if (committed_v, committed_a) != (ctx.latent_t, ctx.audio_t):
             raise RuntimeError("Latent continuation produced incomplete AV coverage")
         batch.latents = minimax_h3_unpatchify_video_tokens(

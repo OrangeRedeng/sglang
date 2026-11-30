@@ -292,7 +292,7 @@ fi
 export SGLANG_H3_NPU_SWIGLU_QUANT="${SGLANG_H3_NPU_SWIGLU_QUANT:-0}"
 if [[ ! ${SGLANG_H3_LATENT_CONTINUATION:-0} =~ ^[01]$ ||
       ( ${SGLANG_H3_LATENT_CONTINUATION:-0} == 1 &&
-        ( "$case_id" != B0 || "$family" != flashgen4 || "$steps" != 4 ||
+        ( ( "$case_id" != B0 && ${SGLANG_H3_HIERARCHICAL:-0} != 1 ) || "$family" != flashgen4 || "$steps" != 4 ||
           ( -v H3_QUANT_CASE && "$H3_QUANT_CASE" != Q0 ) ) ) ]]; then
     echo "Latent continuation requires FlashGen4 B0 with native BF16 or Q0." >&2; exit 2
 fi
@@ -663,7 +663,9 @@ if os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1":
     frames = samples[0]["media"]["frames"]
     continuation_chunks = 1 + max(0, math.ceil((frames - window) / (window - overlap)))
     mode = "latent-continuation"
-    updates_expected = evaluations = steps * continuation_chunks
+    policy = "-"
+    updates_expected = steps * continuation_chunks
+    evaluations = updates_expected * (window_count if os.getenv("SGLANG_H3_HIERARCHICAL") == "1" else 1)
 explicit_rungs = os.getenv("SGLANG_H3_DENOISE_RUNGS")
 if explicit_rungs is None:
     grid = [1 - step / steps for step in range(steps + 1)]
@@ -688,7 +690,7 @@ for line in (out / "server.log").read_text().splitlines():
         receipt = ast.literal_eval(data)
         chunks = continuation_receipts[request].setdefault(rank, {})
         chunk = str(receipt["chunk"])
-        if chunk in chunks or (receipt["scheduler_updates"], receipt["dit_evaluations"]) != (steps, steps):
+        if chunk in chunks or (receipt["scheduler_updates"], receipt["dit_evaluations"]) != (steps, steps * (window_count if os.getenv("SGLANG_H3_HIERARCHICAL") == "1" else 1)):
             raise RuntimeError(f"Invalid/duplicate continuation receipt: {line}")
         chunks[chunk] = receipt
     execution = execution_pattern.search(line)
