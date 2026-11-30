@@ -14,9 +14,10 @@ Save a context JSON outside every source checkout with these fields:
 | `worktrees` | Keys from the matrix source map; each has container path `checkout` and exact `source_sha` (pinned commit or descendant with reconciled common device fixes) |
 | `prompt` | The same fixed campaign prompt for every case |
 | `output_root` | Fresh artifact directory inside the container, outside source checkouts |
-| `runtime_env` | Explicit accepted shared Phase 7 settings; only the wrapper's allowlisted keys, string values; omitted knobs use source defaults |
+| `runtime_env` | Shared string settings: `H3_PIN_CPU_MEMORY` and `H3_QUALITY` only |
+| `platform_runtime_env.A3`, `.A5` | Optional platform-specific string settings from the wrapper's allowlist; A5 rejects Laser-specific settings and online AdaLN with Q5 weights |
 | `a5_weights` | Existing accepted `H3_QUANT_CASE` (`Q0`, `Q5`, `Q5_FFN`, `Q5_ALLOWLIST`), plus `H3_QUANT_ALLOWLIST` if required; identical for all A5 cases |
-| `a5_sparse_policy` | Existing accepted RFv3 MXFP4 attention config, explicitly `num_steps: 4`, `skip_first_steps: 0`, `skip_last_steps: 0`; retain accepted scales, keep ratio and dense fallback |
+| `a5_sparse_policy` | Existing accepted RFv3 MXFP4 attention config, explicitly `num_steps: 4`, `skip_first_steps: 0`, `skip_last_steps: 0`; `num_steps` is validated then removed before runtime; retain accepted scales, keep ratio and dense fallback |
 | `case_env` | Optional per-case string paths `H3_QUANT_REFERENCE` / A3 `H3_QUANT_ALLOWLIST`, and `H3_PORT` / `H3_MASTER_PORT` |
 
 ```bash
@@ -36,6 +37,10 @@ WP1 uses TP2/SP8 on 16 A3 devices; WP2 uses two TP2/SP4 groups. Both use
 `A3-W3-15` is the WP1 .15 control. INT8 ND/NZ pairs use the same FC2-only Q3
 allowlist and matching Q0 reference; fused pairs change only SwiGLU fusion.
 Do not reuse a Q0 reference with a different source/placement identity.
+Optional `A3-W3-Q0-NZ`, `A3-W3-FC2-NZ` and `A3-W3-FUSED-NZ` require
+`native_nz_benefit_confirmed: true` in the context, set only after native NZ
+demonstrates a benefit. Supply a matching W3 Q0 reference and FC2-only allowlist.
+Windowed rows enable `SGLANG_H3_WINDOW_WORKSPACE=1`; all other rows disable it.
 
 A5 rows retain TP2/SP4 and one weight profile. SLLL is `GLLL` with sparse
 skip counts `(0, 3)`; LLLS is `LLLG` with `(3, 0)`. The other steps use existing

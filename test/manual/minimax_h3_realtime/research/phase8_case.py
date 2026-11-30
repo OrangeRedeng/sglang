@@ -23,6 +23,8 @@ exec env "$@" bash test/manual/minimax_h3_realtime/research/run_a3_windowing.sh 
 def prepare(name, context):
     matrix = json.loads(Path(__file__).with_name("phase8_matrix.json").read_text())
     case = matrix["cases"][name]
+    if case.get("requires_native_nz_benefit") and context.get("native_nz_benefit_confirmed") is not True:
+        raise ValueError("Optional W3 INT8 cases require a confirmed native NZ benefit")
     platform = name.split("-", 1)[0]
     deployment = context["deployments"][platform]
     checkout = context["worktrees"][case["source"]]
@@ -33,9 +35,15 @@ def prepare(name, context):
         "SGLANG_H3_LASER_DIRECT_POSTPROCESS", "SGLANG_H3_NPU_FUSED_MODULATION",
         "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS", "SGLANG_H3_LASER_HEAD_ALIGN",
     }
-    if runtime.keys() - allowed_runtime:
-        raise ValueError("runtime_env may contain only shared runtime settings")
+    if runtime.keys() - {"H3_PIN_CPU_MEMORY", "H3_QUALITY"}:
+        raise ValueError("runtime_env accepts pinning/quality only; use platform_runtime_env for platform settings")
+    platform_runtime = context.get("platform_runtime_env", {}).get(platform, {})
+    if platform == "A5":
+        allowed_runtime -= {"SGLANG_H3_LASER_DIRECT_POSTPROCESS", "SGLANG_H3_LASER_HEAD_ALIGN"}
+    if platform_runtime.keys() - allowed_runtime:
+        raise ValueError(f"Unsupported platform_runtime_env settings for {platform}")
     env = dict(runtime)
+    env.update(platform_runtime)
     env.update(
         H3_SOURCE_SHA=checkout["source_sha"],
         H3_CHECKPOINT_MANIFEST=deployment["manifest"],
@@ -51,12 +59,15 @@ def prepare(name, context):
         SGLANG_H3_A5_STACK="1" if platform == "A5" else "0",
         SGLANG_H3_NPU_SWIGLU_QUANT="0", SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT="0",
         SGLANG_H3_WINDOW_COUNT="2", SGLANG_H3_WINDOW_OVERLAP="0.08",
+        SGLANG_H3_WINDOW_WORKSPACE="1" if case.get("windows") else "0",
     )
     if platform == "A5":
         weights = context["a5_weights"]
         if weights.keys() - {"H3_QUANT_CASE", "H3_QUANT_ALLOWLIST"} or weights.get("H3_QUANT_CASE") not in ("Q0", "Q5", "Q5_FFN", "Q5_ALLOWLIST"):
             raise ValueError("Supply the existing A5 Q0/Q5 weight profile, without a precision campaign")
         env.update(weights)
+        if env.get("H3_ADALN_ONLINE", "false") == "true" and weights["H3_QUANT_CASE"] != "Q0":
+            raise ValueError("A5 Q5 weights require H3_ADALN_ONLINE=false")
         env["H3_ATTENTION_BACKEND"] = "fa"
     if case.get("windows"):
         env.update(SGLANG_H3_WINDOW_COUNT=str(case["windows"]),
@@ -67,6 +78,7 @@ def prepare(name, context):
             raise ValueError("Supply an accepted RFv3 MXFP4 policy; mix is not MXFP4")
         if policy.get("num_steps") != 4 or policy.get("skip_first_steps") != 0 or policy.get("skip_last_steps") != 0:
             raise ValueError("The shared sparse control must enable all four steps explicitly")
+        del policy["num_steps"]
         if "skip" in case:
             policy.update(skip_first_steps=case["skip"][0], skip_last_steps=case["skip"][1])
         env.update(H3_ATTENTION_BACKEND="ascend_sparse_attn", H3_ATTENTION_CONFIG=json.dumps(policy))
