@@ -1,0 +1,73 @@
+{
+  "reference": "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
+  "lanes": {
+    "common": {
+      "original_head": "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
+      "common_checks": {
+        "canonical_manifest": true,
+        "eight_distinct_ids": true,
+        "A3_guard": true,
+        "memory_preflight": true,
+        "finite_best": true
+      },
+      "manifest_identical": true,
+      "phase7_ancestry_preserved": true
+    },
+    "r1": {
+      "original_head": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "common_checks": {
+        "canonical_manifest": true,
+        "eight_distinct_ids": true,
+        "A3_guard": true,
+        "memory_preflight": true,
+        "finite_best": true
+      },
+      "manifest_identical": true,
+      "phase7_ancestry_preserved": true
+    },
+    "r2": {
+      "original_head": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "common_checks": {
+        "canonical_manifest": true,
+        "eight_distinct_ids": true,
+        "A3_guard": true,
+        "memory_preflight": true,
+        "finite_best": true
+      },
+      "manifest_identical": true,
+      "phase7_ancestry_preserved": true
+    },
+    "r3": {
+      "original_head": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "common_checks": {
+        "canonical_manifest": true,
+        "eight_distinct_ids": true,
+        "A3_guard": true,
+        "memory_preflight": true,
+        "finite_best": true
+      },
+      "manifest_identical": true,
+      "phase7_ancestry_preserved": true
+    },
+    "r4": {
+      "original_head": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "common_checks": {
+        "canonical_manifest": true,
+        "eight_distinct_ids": true,
+        "A3_guard": true,
+        "memory_preflight": true,
+        "finite_best": true
+      },
+      "manifest_identical": true,
+      "phase7_ancestry_preserved": true
+    }
+  },
+  "shared_reviewed_helpers": {
+    "night_a3_case.py": "50de282302d71f23818d8fbcdf2f7de62e5e0aa9d5175e18cb81551d3a835170",
+    "night_a3_contract.py": "05e5cbd9b1b8897ea4fa4466bae375926f69404cd26298247512053008607175",
+    "night_a3_run.py": "d6de9cd68df8dd2d81b017649ce988684fd114d4df08e5af3ad6eeb0a9b0d430",
+    "night_a3_queue.py": "1b8b1e5a9164e157b91e32e89e5229ee3bb3a057dd3b6be9bd270d75f4b23fe8",
+    "night_a3_results.py": "ae3c15c0c0d5c6eb2e45f323bcff0ed03f3cb0ca3e11ee4de9d491d9bfc56425",
+    "night_a3_memory.py": "b656d35be353ff8e77ade5f7efb087e67d39866b8bae9f29c83af7227cd9a6c8"
+  }
+}

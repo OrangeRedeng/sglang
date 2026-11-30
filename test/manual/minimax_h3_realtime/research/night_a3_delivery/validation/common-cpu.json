@@ -1,5 +1,11 @@
 {
-  "passed": 81,
-  "scope": "31 existing window regressions plus 50 generalized CPU checks; shared implementation also exercised on descendant lanes",
-  "device_tests_run": false
+  "passed": 138,
+  "skipped": 1,
+  "failures": 0,
+  "device_tests_run": false,
+  "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+  "log": "validation/prebenchmark-common-pytest.log",
+  "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+  "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+  "source_sha": "ca66bee64e0ffeda70dd8090030239d30c0b0e75"
 }

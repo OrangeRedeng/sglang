@@ -1,5 +1,11 @@
 {
-  "passed": 108,
-  "scope": "CPU generalized/seam/grouped-policy tests and full existing denoise-loop unit file",
-  "device_tests_run": false
+  "passed": 150,
+  "skipped": 1,
+  "failures": 0,
+  "device_tests_run": false,
+  "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+  "log": "validation/prebenchmark-r2-pytest.log",
+  "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+  "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+  "source_sha": "5dc014372179496eed7b385cdea83179555e6225"
 }

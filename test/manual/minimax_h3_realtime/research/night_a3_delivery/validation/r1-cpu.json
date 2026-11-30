@@ -1,10 +1,11 @@
 {
-  "passed": 51,
-  "scope": "CPU generalized geometry, masks and missing-NZ receipt failure",
-  "additional_inherited_w8a8_suite": {
-    "passed": 18,
-    "failed": 1,
-    "reason": "Old tuple-consumer mock lacks torch_npu for the pinned NZ consumer receipt code; no runtime quant code changed"
-  },
-  "device_tests_run": false
+  "passed": 139,
+  "skipped": 1,
+  "failures": 0,
+  "device_tests_run": false,
+  "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+  "log": "validation/prebenchmark-r1-pytest.log",
+  "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+  "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+  "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a"
 }

@@ -1,5 +1,11 @@
 {
-  "passed": 107,
-  "scope": "CPU generalized/guided W1-W4 and cumulative AV grid tests plus existing denoise-loop unit file",
-  "device_tests_run": false
+  "passed": 149,
+  "skipped": 1,
+  "failures": 0,
+  "device_tests_run": false,
+  "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+  "log": "validation/prebenchmark-r3-pytest.log",
+  "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+  "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+  "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8"
 }

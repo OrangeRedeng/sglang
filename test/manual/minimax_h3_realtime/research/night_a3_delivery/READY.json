@@ -1,8 +1,9 @@
 {
-  "version": 1,
+  "version": 2,
   "date": "2026-11-30",
-  "scope": "implementation_and_handoff_only",
+  "scope": "final_prebenchmark_implementation_handoff",
   "hardware_experiments_launched": false,
+  "repository": "https://github.com/OrangeRedeng/sglang",
   "target": {
     "devices": 8,
     "soc": "Ascend A3 / 910_93",
@@ -15,8 +16,9 @@
       "A5-specific kernels/providers"
     ]
   },
-  "repository": "https://github.com/OrangeRedeng/sglang",
   "shared_runtime_core_sha": "4a7f65ab240770d595215bb970230569383c9fb9",
+  "common_preflight_reference_sha": "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
+  "common_audit": "validation/prebenchmark-common-audit.json",
   "source_pins": {
     "a3_nz": "6d19984e45d140b99e10a90296b0bd0ca7556389",
     "continuation": "e5805f90f60bdc8acb6bd1a996f9de47fb0a7709",
@@ -31,17 +33,18 @@
   "branches": {
     "common": {
       "branch": "research/h3-night-a3-common",
-      "source_sha": "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
-      "remote_verified_sha": "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
+      "source_sha": "ca66bee64e0ffeda70dd8090030239d30c0b0e75",
+      "remote_verified_sha": "ca66bee64e0ffeda70dd8090030239d30c0b0e75",
       "published": true,
-      "url": "https://github.com/OrangeRedeng/sglang/tree/a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4",
+      "url": "https://github.com/OrangeRedeng/sglang/tree/ca66bee64e0ffeda70dd8090030239d30c0b0e75",
       "checkout": "/home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-common",
       "commits": [
         "12d08841f03e378f5ea7fbcd13609e37c3604b86 feat(h3): add opt-in sequential AV latent continuation",
         "95bc036934c42072ded8d54281c78c21fb26ac2f feat(h3): freeze eight-A3 geometry core and pinned case adapter",
         "0aac88dd15c02043271a416cf43b77762b2f6317 docs(h3): include proposed eight-A3 case matrix",
         "4a7f65ab240770d595215bb970230569383c9fb9 fix(h3): validate every generalized audio seam",
-        "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4 fix(h3): finalize fail-closed A3 preflight and static manifest checks"
+        "a1c80c9ae4644322a7caa69d6b5ae5773ecffaf4 fix(h3): finalize fail-closed A3 preflight and static manifest checks",
+        "ca66bee64e0ffeda70dd8090030239d30c0b0e75 fix(h3): finalize bounded preflight exact receipts and benchmark controls"
       ],
       "supported_cases": [
         "B00",
@@ -57,27 +60,44 @@
         "C03",
         "C04",
         "O05",
-        "O15"
+        "O15",
+        "A3OFF",
+        "A3ON",
+        "A4OFF",
+        "A4ON",
+        "T04",
+        "T08"
       ],
       "static_validation": {
         "lane": "common",
-        "python_files": 7,
-        "embedded_python": 4,
+        "python_files": 20,
+        "embedded_python": 5,
         "ruff": "pass",
         "compile": "pass",
         "bash": "pass",
-        "matrix": "PASS: 34 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
-        "diff_check": "pass"
+        "matrix": "PASS: 40 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+        "diff_check": "pass",
+        "unchanged_worker_lint_diagnostics": 33
       },
-      "focused_cpu_checks_passed": 81,
+      "cpu_validation": {
+        "passed": 138,
+        "skipped": 1,
+        "failures": 0,
+        "device_tests_run": false,
+        "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+        "log": "validation/prebenchmark-common-pytest.log",
+        "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+        "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+        "source_sha": "ca66bee64e0ffeda70dd8090030239d30c0b0e75"
+      },
       "documentation": "test/manual/minimax_h3_realtime/research/NIGHT_A3.md"
     },
     "r1": {
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
-      "remote_verified_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "remote_verified_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "published": true,
-      "url": "https://github.com/OrangeRedeng/sglang/tree/317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "url": "https://github.com/OrangeRedeng/sglang/tree/ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "checkout": "/home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-r1",
       "commits": [
         "12d08841f03e378f5ea7fbcd13609e37c3604b86 feat(h3): add opt-in sequential AV latent continuation",
@@ -86,7 +106,8 @@
         "4a7f65ab240770d595215bb970230569383c9fb9 fix(h3): validate every generalized audio seam",
         "5c0155376628c544dd7727a82b90207adc2db3e1 feat(h3): prepare protected eight-A3 INT8 cases and require NZ receipts",
         "33eb263fa3b8d8db8ebfbca9c65ae14bebba5725 docs(h3): finalize bounded INT8 launch gates and validation handoff",
-        "317c58ff04190e57cf77e3d5698ad3c2b689e35f fix(h3): require matched Q2 NZ quality acceptance before Q3"
+        "317c58ff04190e57cf77e3d5698ad3c2b689e35f fix(h3): require matched Q2 NZ quality acceptance before Q3",
+        "ecc86fffa66ba5fc42a4830115b61d4926c9e39a fix(h3): finalize bounded preflight exact receipts and benchmark controls"
       ],
       "supported_cases": [
         "B00",
@@ -104,27 +125,44 @@
         "O05",
         "O15",
         "Q02",
-        "Q03"
+        "Q03",
+        "A3OFF",
+        "A3ON",
+        "A4OFF",
+        "A4ON",
+        "T04",
+        "T08"
       ],
       "static_validation": {
         "lane": "r1",
-        "python_files": 8,
-        "embedded_python": 4,
+        "python_files": 20,
+        "embedded_python": 5,
         "ruff": "pass",
         "compile": "pass",
         "bash": "pass",
-        "matrix": "PASS: 34 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
-        "diff_check": "pass"
+        "matrix": "PASS: 40 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+        "diff_check": "pass",
+        "unchanged_worker_lint_diagnostics": 33
       },
-      "focused_cpu_checks_passed": 51,
+      "cpu_validation": {
+        "passed": 139,
+        "skipped": 1,
+        "failures": 0,
+        "device_tests_run": false,
+        "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+        "log": "validation/prebenchmark-r1-pytest.log",
+        "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+        "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+        "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a"
+      },
       "documentation": "test/manual/minimax_h3_realtime/research/NIGHT_A3.md"
     },
     "r2": {
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
-      "remote_verified_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
+      "remote_verified_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "published": true,
-      "url": "https://github.com/OrangeRedeng/sglang/tree/573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "url": "https://github.com/OrangeRedeng/sglang/tree/5dc014372179496eed7b385cdea83179555e6225",
       "checkout": "/home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-r2",
       "commits": [
         "12d08841f03e378f5ea7fbcd13609e37c3604b86 feat(h3): add opt-in sequential AV latent continuation",
@@ -133,7 +171,8 @@
         "4a7f65ab240770d595215bb970230569383c9fb9 fix(h3): validate every generalized audio seam",
         "385dcd1fc9678baab96ebdad68e92ecea3166021 feat(h3): add cosine halo-core fusion and grouped W4 step policies",
         "0ee1f01a4609450167f0ea3a1c97bb4af5668b97 fix(h3): match shifted cosine and halo controls with launch handoff",
-        "573b60220c74a9f2dc13ca9648d0fea9ac33850f test(h3): exercise grouped policies through the native scheduler"
+        "573b60220c74a9f2dc13ca9648d0fea9ac33850f test(h3): exercise grouped policies through the native scheduler",
+        "5dc014372179496eed7b385cdea83179555e6225 fix(h3): finalize bounded preflight exact receipts and benchmark controls"
       ],
       "supported_cases": [
         "B00",
@@ -155,27 +194,44 @@
         "S03",
         "S04",
         "S05",
-        "S02C"
+        "S02C",
+        "A3OFF",
+        "A3ON",
+        "A4OFF",
+        "A4ON",
+        "T04",
+        "T08"
       ],
       "static_validation": {
         "lane": "r2",
-        "python_files": 8,
-        "embedded_python": 4,
+        "python_files": 21,
+        "embedded_python": 5,
         "ruff": "pass",
         "compile": "pass",
         "bash": "pass",
-        "matrix": "PASS: 35 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
-        "diff_check": "pass"
+        "matrix": "PASS: 41 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+        "diff_check": "pass",
+        "unchanged_worker_lint_diagnostics": 33
       },
-      "focused_cpu_checks_passed": 108,
+      "cpu_validation": {
+        "passed": 150,
+        "skipped": 1,
+        "failures": 0,
+        "device_tests_run": false,
+        "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+        "log": "validation/prebenchmark-r2-pytest.log",
+        "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+        "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+        "source_sha": "5dc014372179496eed7b385cdea83179555e6225"
+      },
       "documentation": "test/manual/minimax_h3_realtime/research/NIGHT_A3.md"
     },
     "r3": {
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
-      "remote_verified_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
+      "remote_verified_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "published": true,
-      "url": "https://github.com/OrangeRedeng/sglang/tree/b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "url": "https://github.com/OrangeRedeng/sglang/tree/28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "checkout": "/home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-r3",
       "commits": [
         "12d08841f03e378f5ea7fbcd13609e37c3604b86 feat(h3): add opt-in sequential AV latent continuation",
@@ -183,7 +239,8 @@
         "0aac88dd15c02043271a416cf43b77762b2f6317 docs(h3): include proposed eight-A3 case matrix",
         "4a7f65ab240770d595215bb970230569383c9fb9 fix(h3): validate every generalized audio seam",
         "384d745f9ae96f97310cd7d9602efc3edb27f91c feat(h3): nest target window fusion inside native AV continuation",
-        "b04796721aac6ab46fe72dc01cda8a0120ad352f docs(h3): finalize hierarchical launch gates and static handoff"
+        "b04796721aac6ab46fe72dc01cda8a0120ad352f docs(h3): finalize hierarchical launch gates and static handoff",
+        "28da6d6892f9886f8c695d17db7eb61368b58ca8 fix(h3): finalize bounded preflight exact receipts and benchmark controls"
       ],
       "supported_cases": [
         "B00",
@@ -204,34 +261,52 @@
         "H23",
         "H32",
         "H24",
-        "H42"
+        "H42",
+        "A3OFF",
+        "A3ON",
+        "A4OFF",
+        "A4ON",
+        "T04",
+        "T08"
       ],
       "static_validation": {
         "lane": "r3",
-        "python_files": 8,
-        "embedded_python": 4,
+        "python_files": 21,
+        "embedded_python": 5,
         "ruff": "pass",
         "compile": "pass",
         "bash": "pass",
-        "matrix": "PASS: 34 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
-        "diff_check": "pass"
+        "matrix": "PASS: 40 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+        "diff_check": "pass",
+        "unchanged_worker_lint_diagnostics": 33
       },
-      "focused_cpu_checks_passed": 107,
+      "cpu_validation": {
+        "passed": 149,
+        "skipped": 1,
+        "failures": 0,
+        "device_tests_run": false,
+        "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+        "log": "validation/prebenchmark-r3-pytest.log",
+        "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+        "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+        "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8"
+      },
       "documentation": "test/manual/minimax_h3_realtime/research/NIGHT_A3.md"
     },
     "r4": {
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
-      "remote_verified_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
+      "remote_verified_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "published": true,
-      "url": "https://github.com/OrangeRedeng/sglang/tree/756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "url": "https://github.com/OrangeRedeng/sglang/tree/60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "checkout": "/home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-r4",
       "commits": [
         "12d08841f03e378f5ea7fbcd13609e37c3604b86 feat(h3): add opt-in sequential AV latent continuation",
         "95bc036934c42072ded8d54281c78c21fb26ac2f feat(h3): freeze eight-A3 geometry core and pinned case adapter",
         "0aac88dd15c02043271a416cf43b77762b2f6317 docs(h3): include proposed eight-A3 case matrix",
         "4a7f65ab240770d595215bb970230569383c9fb9 fix(h3): validate every generalized audio seam",
-        "756feb572f6b42ec463f5983e20ba26b9743bfe7 feat(h3): prepare eight-A3 WP2 WP4 and fixed-group policies"
+        "756feb572f6b42ec463f5983e20ba26b9743bfe7 feat(h3): prepare eight-A3 WP2 WP4 and fixed-group policies",
+        "60675bec4422f740c1aebc3927cc2c1a12de03ba fix(h3): finalize bounded preflight exact receipts and benchmark controls"
       ],
       "supported_cases": [
         "B00",
@@ -256,19 +331,38 @@
         "P26",
         "P28",
         "P2PRLL",
-        "P2PLRL"
+        "P2PLRL",
+        "A3OFF",
+        "A3ON",
+        "A4OFF",
+        "A4ON",
+        "T04",
+        "T08",
+        "P12",
+        "P46"
       ],
       "static_validation": {
         "lane": "r4",
-        "python_files": 12,
-        "embedded_python": 4,
+        "python_files": 24,
+        "embedded_python": 5,
         "ruff": "pass",
         "compile": "pass",
         "bash": "pass",
-        "matrix": "PASS: 38 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
-        "diff_check": "pass"
+        "matrix": "PASS: 46 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+        "diff_check": "pass",
+        "unchanged_worker_lint_diagnostics": 33
       },
-      "focused_cpu_checks_passed": 108,
+      "cpu_validation": {
+        "passed": 150,
+        "skipped": 1,
+        "failures": 0,
+        "device_tests_run": false,
+        "scope": "Night prebenchmark, window/denoise and W8A8 CPU suites",
+        "log": "validation/prebenchmark-r4-pytest.log",
+        "port_validation": "Same local-port test separately passed with local-bind permission; CPU only",
+        "inherited_int8_fixture": "fixed; format29 consumer lookup and dispatch counter asserted; production NZ validation retained",
+        "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba"
+      },
       "documentation": "test/manual/minimax_h3_realtime/research/NIGHT_A3.md"
     }
   },
@@ -277,14 +371,16 @@
       "case_id": "B00",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B00 --context /absolute/r1-context.json --output /absolute/results/B00 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B00 --context /absolute/r1-context.json --output /absolute/results/B00 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B00 --context /absolute/r1-context.json --output /absolute/results/B00-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 2,
         "sp": 4,
@@ -298,25 +394,28 @@
       "expected_logical_forwards": 4,
       "required_gates": [
         "A3 preflight",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "B01",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B01 --context /absolute/r1-context.json --output /absolute/results/B01 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B01 --context /absolute/r1-context.json --output /absolute/results/B01 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B01 --context /absolute/r1-context.json --output /absolute/results/B01-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -330,25 +429,28 @@
       "expected_logical_forwards": 4,
       "required_gates": [
         "SP8 memory and Laser dispatch",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "B02",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B02 --context /absolute/r1-context.json --output /absolute/results/B02 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B02 --context /absolute/r1-context.json --output /absolute/results/B02 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B02 --context /absolute/r1-context.json --output /absolute/results/B02-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 2,
         "sp": 4,
@@ -362,25 +464,28 @@
       "expected_logical_forwards": 12,
       "required_gates": [
         "B00 or independent memory preflight",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "B03",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B03 --context /absolute/r1-context.json --output /absolute/results/B03 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B03 --context /absolute/r1-context.json --output /absolute/results/B03 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py B03 --context /absolute/r1-context.json --output /absolute/results/B03-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -394,25 +499,28 @@
       "expected_logical_forwards": 12,
       "required_gates": [
         "SP8 verified",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "G02",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G02 --context /absolute/r1-context.json --output /absolute/results/G02 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G02 --context /absolute/r1-context.json --output /absolute/results/G02 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G02 --context /absolute/r1-context.json --output /absolute/results/G02-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -426,25 +534,28 @@
       "expected_logical_forwards": 8,
       "required_gates": [
         "SP8; N-window geometry static pass",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "G04",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G04 --context /absolute/r1-context.json --output /absolute/results/G04 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G04 --context /absolute/r1-context.json --output /absolute/results/G04 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G04 --context /absolute/r1-context.json --output /absolute/results/G04-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -458,25 +569,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "SP8; N-window geometry static pass",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "G05",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G05 --context /absolute/r1-context.json --output /absolute/results/G05 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G05 --context /absolute/r1-context.json --output /absolute/results/G05 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G05 --context /absolute/r1-context.json --output /absolute/results/G05-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -490,25 +604,28 @@
       "expected_logical_forwards": 20,
       "required_gates": [
         "SP8; N-window geometry static pass",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "G06",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G06 --context /absolute/r1-context.json --output /absolute/results/G06 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G06 --context /absolute/r1-context.json --output /absolute/results/G06 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G06 --context /absolute/r1-context.json --output /absolute/results/G06-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -522,25 +639,28 @@
       "expected_logical_forwards": 24,
       "required_gates": [
         "SP8; N-window geometry static pass",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "G08",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G08 --context /absolute/r1-context.json --output /absolute/results/G08 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G08 --context /absolute/r1-context.json --output /absolute/results/G08 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py G08 --context /absolute/r1-context.json --output /absolute/results/G08-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -554,25 +674,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "SP8; N-window geometry static pass",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "C02",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C02 --context /absolute/r1-context.json --output /absolute/results/C02 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C02 --context /absolute/r1-context.json --output /absolute/results/C02 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C02 --context /absolute/r1-context.json --output /absolute/results/C02-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -586,25 +709,28 @@
       "expected_logical_forwards": 8,
       "required_gates": [
         "Latent BF16 path",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "C03",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C03 --context /absolute/r1-context.json --output /absolute/results/C03 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C03 --context /absolute/r1-context.json --output /absolute/results/C03 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C03 --context /absolute/r1-context.json --output /absolute/results/C03-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -618,25 +744,28 @@
       "expected_logical_forwards": 12,
       "required_gates": [
         "Latent BF16 path",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "C04",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C04 --context /absolute/r1-context.json --output /absolute/results/C04 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C04 --context /absolute/r1-context.json --output /absolute/results/C04 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py C04 --context /absolute/r1-context.json --output /absolute/results/C04-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -650,25 +779,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Latent BF16 path",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "C06",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "blocked",
-      "reason": "107-frame minimum retained; balanced small-grid model/PCM validation unavailable.",
       "launch_ready": false,
+      "reason": "Small chunks remain below the retained 107-frame guard.",
       "adapter_command": null,
       "later_launch_command": null,
+      "memory_probe_describe": null,
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -682,25 +814,28 @@
       "expected_logical_forwards": 24,
       "required_gates": [
         "Latent BF16 path; small geometry validation",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "Q02",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "conditional",
-      "reason": "Requires eligible matched best_w ledger evidence; quantized cases additionally require exact eight-rank Q0 maps and actual NZ receipts.",
       "launch_ready": false,
+      "reason": "Needs an exact matched completed performance candidate; human acceptance is separate. Quant cases require certified Q0 maps; Q3 also requires real Q2 human acceptance.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q02 --context /absolute/r1-context.json --output /absolute/results/Q02 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q02 --context /absolute/r1-context.json --output /absolute/results/Q02 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q02 --context /absolute/r1-context.json --output /absolute/results/Q02-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -711,28 +846,31 @@
       "windows": "best_w",
       "policy": "LLLL",
       "expected_updates": 4,
-      "expected_logical_forwards": "resolved_from_best_w",
+      "expected_logical_forwards": "resolved_from_exact_candidate",
       "required_gates": [
         "Best SP8 Wn matched Q0 map; actual NZ",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "Q03",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "conditional",
-      "reason": "Requires eligible matched best_w ledger evidence; quantized cases additionally require exact eight-rank Q0 maps and actual NZ receipts.",
       "launch_ready": false,
+      "reason": "Needs an exact matched completed performance candidate; human acceptance is separate. Quant cases require certified Q0 maps; Q3 also requires real Q2 human acceptance.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q03 --context /absolute/r1-context.json --output /absolute/results/Q03 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q03 --context /absolute/r1-context.json --output /absolute/results/Q03 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py Q03 --context /absolute/r1-context.json --output /absolute/results/Q03-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -743,28 +881,31 @@
       "windows": "best_w",
       "policy": "LLLL",
       "expected_updates": 4,
-      "expected_logical_forwards": "resolved_from_best_w",
+      "expected_logical_forwards": "resolved_from_exact_candidate",
       "required_gates": [
         "Q2 dispatch/quality acceptable; explicit allowlist",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "O05",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "conditional",
-      "reason": "Requires eligible matched best_w ledger evidence; quantized cases additionally require exact eight-rank Q0 maps and actual NZ receipts.",
       "launch_ready": false,
+      "reason": "Needs an exact matched completed performance candidate; human acceptance is separate. Quant cases require certified Q0 maps; Q3 also requires real Q2 human acceptance.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O05 --context /absolute/r1-context.json --output /absolute/results/O05 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O05 --context /absolute/r1-context.json --output /absolute/results/O05 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O05 --context /absolute/r1-context.json --output /absolute/results/O05-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -775,28 +916,31 @@
       "windows": "best_w",
       "policy": "LLLL",
       "expected_updates": 4,
-      "expected_logical_forwards": "resolved_from_best_w",
+      "expected_logical_forwards": "resolved_from_exact_candidate",
       "required_gates": [
         "Best BF16 SP8 Wn",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "O15",
       "lane": "R1",
       "branch": "research/h3-night-a3-r1-geometry",
-      "source_sha": "317c58ff04190e57cf77e3d5698ad3c2b689e35f",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
       "implementation_status": "conditional",
-      "reason": "Requires eligible matched best_w ledger evidence; quantized cases additionally require exact eight-rank Q0 maps and actual NZ receipts.",
       "launch_ready": false,
+      "reason": "Needs an exact matched completed performance candidate; human acceptance is separate. Quant cases require certified Q0 maps; Q3 also requires real Q2 human acceptance.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O15 --context /absolute/r1-context.json --output /absolute/results/O15 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O15 --context /absolute/r1-context.json --output /absolute/results/O15 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py O15 --context /absolute/r1-context.json --output /absolute/results/O15-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -807,28 +951,241 @@
       "windows": "best_w",
       "policy": "LLLL",
       "expected_updates": 4,
-      "expected_logical_forwards": "resolved_from_best_w",
+      "expected_logical_forwards": "resolved_from_exact_candidate",
       "required_gates": [
         "Best BF16 SP8 Wn",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "A3OFF",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "ready",
+      "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3OFF --context /absolute/r1-context.json --output /absolute/results/A3OFF --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3OFF --context /absolute/r1-context.json --output /absolute/results/A3OFF --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3OFF --context /absolute/r1-context.json --output /absolute/results/A3OFF-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "3",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 12,
+      "required_gates": [
+        "SP8; N-window geometry static pass",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "A3ON",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "ready",
+      "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3ON --context /absolute/r1-context.json --output /absolute/results/A3ON --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3ON --context /absolute/r1-context.json --output /absolute/results/A3ON --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A3ON --context /absolute/r1-context.json --output /absolute/results/A3ON-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "3",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 12,
+      "required_gates": [
+        "SP8; N-window geometry static pass",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "A4OFF",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "ready",
+      "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4OFF --context /absolute/r1-context.json --output /absolute/results/A4OFF --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4OFF --context /absolute/r1-context.json --output /absolute/results/A4OFF --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4OFF --context /absolute/r1-context.json --output /absolute/results/A4OFF-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "4",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 16,
+      "required_gates": [
+        "SP8; N-window geometry static pass",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "A4ON",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "ready",
+      "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4ON --context /absolute/r1-context.json --output /absolute/results/A4ON --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4ON --context /absolute/r1-context.json --output /absolute/results/A4ON --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py A4ON --context /absolute/r1-context.json --output /absolute/results/A4ON-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "4",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 16,
+      "required_gates": [
+        "SP8; N-window geometry static pass",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "T04",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "conditional",
+      "launch_ready": false,
+      "reason": "Requires the best matched BF16 SP8 window/native control, actual local tile ownership on every active decode rank, and fresh measured memory admission.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T04 --context /absolute/r1-context.json --output /absolute/results/T04 --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T04 --context /absolute/r1-context.json --output /absolute/results/T04 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T04 --context /absolute/r1-context.json --output /absolute/results/T04-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "best_w",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": "resolved_from_exact_candidate",
+      "required_gates": [
+        "Matched BF16 SP8 candidate; effective local tile count and new memory admission",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "T08",
+      "lane": "R1",
+      "branch": "research/h3-night-a3-r1-geometry",
+      "source_sha": "ecc86fffa66ba5fc42a4830115b61d4926c9e39a",
+      "implementation_status": "conditional",
+      "launch_ready": false,
+      "reason": "Requires the best matched BF16 SP8 window/native control, actual local tile ownership on every active decode rank, and fresh measured memory admission.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T08 --context /absolute/r1-context.json --output /absolute/results/T08 --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T08 --context /absolute/r1-context.json --output /absolute/results/T08 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py T08 --context /absolute/r1-context.json --output /absolute/results/T08-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 1
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "best_w",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": "resolved_from_exact_candidate",
+      "required_gates": [
+        "Matched BF16 SP8 candidate; effective local tile count and new memory admission",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S01",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S01 --context /absolute/r2-context.json --output /absolute/results/S01 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S01 --context /absolute/r2-context.json --output /absolute/results/S01 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S01 --context /absolute/r2-context.json --output /absolute/results/S01-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -842,25 +1199,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "G04 or matched branch control",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S02",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02 --context /absolute/r2-context.json --output /absolute/results/S02 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02 --context /absolute/r2-context.json --output /absolute/results/S02 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02 --context /absolute/r2-context.json --output /absolute/results/S02-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -874,25 +1234,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Generalized fusion and explicit halo units",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S03",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S03 --context /absolute/r2-context.json --output /absolute/results/S03 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S03 --context /absolute/r2-context.json --output /absolute/results/S03 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S03 --context /absolute/r2-context.json --output /absolute/results/S03-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -906,25 +1269,28 @@
       "expected_logical_forwards": 14,
       "required_gates": [
         "W4 grouped planner verified",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S04",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S04 --context /absolute/r2-context.json --output /absolute/results/S04 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S04 --context /absolute/r2-context.json --output /absolute/results/S04 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S04 --context /absolute/r2-context.json --output /absolute/results/S04-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -938,25 +1304,28 @@
       "expected_logical_forwards": 13,
       "required_gates": [
         "W4 grouped planner verified",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S05",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S05 --context /absolute/r2-context.json --output /absolute/results/S05 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S05 --context /absolute/r2-context.json --output /absolute/results/S05 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S05 --context /absolute/r2-context.json --output /absolute/results/S05-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -970,25 +1339,28 @@
       "expected_logical_forwards": 13,
       "required_gates": [
         "W4 grouped planner verified",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S06",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "blocked",
-      "reason": "Optional boundary bridge deferred; no bridge dispatch enabled.",
       "launch_ready": false,
+      "reason": "Optional bridge not implemented.",
       "adapter_command": null,
       "later_launch_command": null,
+      "memory_probe_describe": null,
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1002,25 +1374,28 @@
       "expected_logical_forwards": 17,
       "required_gates": [
         "Bridge static contract",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "S02C",
       "lane": "R2",
       "branch": "research/h3-night-a3-r2-seams",
-      "source_sha": "573b60220c74a9f2dc13ca9648d0fea9ac33850f",
+      "source_sha": "5dc014372179496eed7b385cdea83179555e6225",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02C --context /absolute/r2-context.json --output /absolute/results/S02C --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02C --context /absolute/r2-context.json --output /absolute/results/S02C --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02C --context /absolute/r2-context.json --output /absolute/results/S02C-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1034,25 +1409,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Generalized fusion and explicit halo units",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "H22",
       "lane": "R3",
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H22 --context /absolute/r3-context.json --output /absolute/results/H22 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H22 --context /absolute/r3-context.json --output /absolute/results/H22 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H22 --context /absolute/r3-context.json --output /absolute/results/H22-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1066,25 +1444,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Hybrid guide/target mask and W1 parity",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "H23",
       "lane": "R3",
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H23 --context /absolute/r3-context.json --output /absolute/results/H23 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H23 --context /absolute/r3-context.json --output /absolute/results/H23 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H23 --context /absolute/r3-context.json --output /absolute/results/H23-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1098,25 +1479,28 @@
       "expected_logical_forwards": 24,
       "required_gates": [
         "Hybrid guide/target mask and W1 parity",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "H32",
       "lane": "R3",
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H32 --context /absolute/r3-context.json --output /absolute/results/H32 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H32 --context /absolute/r3-context.json --output /absolute/results/H32 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H32 --context /absolute/r3-context.json --output /absolute/results/H32-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1130,25 +1514,28 @@
       "expected_logical_forwards": 24,
       "required_gates": [
         "Hybrid guide/target mask and W1 parity",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "H24",
       "lane": "R3",
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H24 --context /absolute/r3-context.json --output /absolute/results/H24 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H24 --context /absolute/r3-context.json --output /absolute/results/H24 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H24 --context /absolute/r3-context.json --output /absolute/results/H24-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1162,25 +1549,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "Hybrid guide/target mask and W1 parity",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "H42",
       "lane": "R3",
       "branch": "research/h3-night-a3-r3-hierarchical",
-      "source_sha": "b04796721aac6ab46fe72dc01cda8a0120ad352f",
+      "source_sha": "28da6d6892f9886f8c695d17db7eb61368b58ca8",
       "implementation_status": "ready",
-      "reason": "Implementation and focused CPU contracts available; target-device gates pending.",
       "launch_ready": false,
+      "reason": "Implementation and host contracts available; deployment and all target-device gates remain pending.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H42 --context /absolute/r3-context.json --output /absolute/results/H42 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H42 --context /absolute/r3-context.json --output /absolute/results/H42 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H42 --context /absolute/r3-context.json --output /absolute/results/H42-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 8,
@@ -1194,25 +1584,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "Hybrid guide/target mask and W1 parity",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P21",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P21 --context /absolute/r4-context.json --output /absolute/results/P21 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P21 --context /absolute/r4-context.json --output /absolute/results/P21 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P21 --context /absolute/r4-context.json --output /absolute/results/P21-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 4,
@@ -1226,25 +1619,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P22",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P22 --context /absolute/r4-context.json --output /absolute/results/P22 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P22 --context /absolute/r4-context.json --output /absolute/results/P22 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P22 --context /absolute/r4-context.json --output /absolute/results/P22-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 2,
         "sp": 2,
@@ -1258,25 +1654,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P41",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P41 --context /absolute/r4-context.json --output /absolute/results/P41 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P41 --context /absolute/r4-context.json --output /absolute/results/P41 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P41 --context /absolute/r4-context.json --output /absolute/results/P41-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 2,
@@ -1290,25 +1689,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P42",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P42 --context /absolute/r4-context.json --output /absolute/results/P42 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P42 --context /absolute/r4-context.json --output /absolute/results/P42 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P42 --context /absolute/r4-context.json --output /absolute/results/P42-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 2,
         "sp": 1,
@@ -1322,25 +1724,28 @@
       "expected_logical_forwards": 16,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P48",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P48 --context /absolute/r4-context.json --output /absolute/results/P48 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P48 --context /absolute/r4-context.json --output /absolute/results/P48 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P48 --context /absolute/r4-context.json --output /absolute/results/P48-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 2,
@@ -1354,25 +1759,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P88",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "blocked",
-      "reason": "WP8 excluded from runtime and adapter; single-device residency and transport validation missing.",
       "launch_ready": false,
+      "reason": "WP8 not implemented or enabled.",
       "adapter_command": null,
       "later_launch_command": null,
+      "memory_probe_describe": null,
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 1,
@@ -1386,25 +1794,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P26",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P26 --context /absolute/r4-context.json --output /absolute/results/P26 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P26 --context /absolute/r4-context.json --output /absolute/results/P26 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P26 --context /absolute/r4-context.json --output /absolute/results/P26-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 4,
@@ -1418,25 +1829,28 @@
       "expected_logical_forwards": 24,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P28",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P28 --context /absolute/r4-context.json --output /absolute/results/P28 --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P28 --context /absolute/r4-context.json --output /absolute/results/P28 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P28 --context /absolute/r4-context.json --output /absolute/results/P28-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 4,
@@ -1450,25 +1864,28 @@
       "expected_logical_forwards": 32,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P2PRLL",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PRLL --context /absolute/r4-context.json --output /absolute/results/P2PRLL --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PRLL --context /absolute/r4-context.json --output /absolute/results/P2PRLL --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PRLL --context /absolute/r4-context.json --output /absolute/results/P2PRLL-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 4,
@@ -1482,25 +1899,28 @@
       "expected_logical_forwards": 13,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
       ]
     },
     {
       "case_id": "P2PLRL",
       "lane": "R4",
       "branch": "research/h3-night-a3-r4-wp",
-      "source_sha": "756feb572f6b42ec463f5983e20ba26b9743bfe7",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
       "implementation_status": "conditional",
-      "reason": "Requires measured replica residency/scratch receipt, live eight-A3 memory preflight, HCCL/warmup ownership validation and AV quality.",
       "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
       "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PLRL --context /absolute/r4-context.json --output /absolute/results/P2PLRL --describe",
       "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PLRL --context /absolute/r4-context.json --output /absolute/results/P2PLRL --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P2PLRL --context /absolute/r4-context.json --output /absolute/results/P2PLRL-memory --memory-probe --describe",
       "static_status": "pass",
       "device_status": "not_run",
+      "quality_status": "pending",
       "topology": {
         "tp": 1,
         "sp": 4,
@@ -1514,24 +1934,134 @@
       "expected_logical_forwards": 13,
       "required_gates": [
         "Actual 8-device WP implementation + memory + ownership",
-        "Exact assigned eight A3 IDs and source/checkpoint/LightVAE receipts",
-        "Verbatim Phase8 prompt recovered from original ledger",
-        "Validated all-rank memory preflight",
-        "Real HTTP warmup; finite outputs and exact counters; full saved 362-frame AV at 1344x768/24FPS with 32kHz audio",
-        "Boundary/audio/A-V alignment and human multi-seed quality review"
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "P12",
+      "lane": "R4",
+      "branch": "research/h3-night-a3-r4-wp",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
+      "implementation_status": "conditional",
+      "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P12 --context /absolute/r4-context.json --output /absolute/results/P12 --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P12 --context /absolute/r4-context.json --output /absolute/results/P12 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P12 --context /absolute/r4-context.json --output /absolute/results/P12-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 4,
+        "wp": 2
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "2",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 8,
+      "required_gates": [
+        "Measured WP memory admission and all-rank ownership",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ]
+    },
+    {
+      "case_id": "P46",
+      "lane": "R4",
+      "branch": "research/h3-night-a3-r4-wp",
+      "source_sha": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
+      "implementation_status": "conditional",
+      "launch_ready": false,
+      "reason": "Requires measured reviewed memory admission and actual eight-A3 transport/warmup/ownership/AV validation.",
+      "adapter_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P46 --context /absolute/r4-context.json --output /absolute/results/P46 --describe",
+      "later_launch_command": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P46 --context /absolute/r4-context.json --output /absolute/results/P46 --run",
+      "memory_probe_describe": "python3 test/manual/minimax_h3_realtime/research/night_a3_case.py P46 --context /absolute/r4-context.json --output /absolute/results/P46-memory --memory-probe --describe",
+      "static_status": "pass",
+      "device_status": "not_run",
+      "quality_status": "pending",
+      "topology": {
+        "tp": 1,
+        "sp": 2,
+        "wp": 4
+      },
+      "precision": "BF16",
+      "chunks": 1,
+      "windows": "6",
+      "policy": "LLLL",
+      "expected_updates": 4,
+      "expected_logical_forwards": 24,
+      "required_gates": [
+        "Measured WP memory admission and all-rank ownership",
+        "Exact eight-device exclusive A3 allocation and pinned clean checkout",
+        "Original verified FlashGen4/LightVAE12 checkpoint/decoder and exact Phase8 prompt ledger",
+        "Explicit admission of a bounded diagnostic; real all-rank measurements and justified reviewed startup/runtime budgets",
+        "Actual backend/finite-tensor, full saved 362-frame 1344x768/24FPS AV and native 32kHz audio",
+        "All-rank geometry, execution/ownership and protected-INT8 format29 dispatch receipts when applicable",
+        "Human seam/audio/multi-seed acceptance tied to exact runtime/geometry/media hashes; no timing-only quality promotion"
+      ],
+      "per_group_windows_per_step": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "per_rank_physical_forwards": [
+        8,
+        8,
+        8,
+        8,
+        4,
+        4,
+        4,
+        4
       ]
     }
   ],
-  "extra_blockers": [
-    "WP INT8 is not enabled; protected W8A8 remains R1 only.",
-    "True full-request device peak HBM and actual HCCL traffic remain unmeasured.",
-    "R4 diagnostics report synchronized host timings, logical prediction payload and denoise allocator peak, with scopes explicitly labeled.",
-    "Full adapter --describe against the real deployment was not run: checkpoint/receipt/prompt ledger are server-only artifacts.",
-    "Optional VAE batching, guide sweeps, ring alternative, long-video stretch and bridge were not implemented."
+  "accepted_optimizations": {
+    "ulysses_pipeline_groups": 2,
+    "adaln_memo": 0,
+    "online_adaln": "matched A3OFF/A3ON and A4OFF/A4ON",
+    "frame_transfer": true,
+    "direct_laser_crop": true,
+    "fused_modulation": true,
+    "window_workspace": true,
+    "rotary_cache": "preserved source",
+    "tile_batch_default": 2,
+    "cache": false,
+    "compile": false,
+    "graph": false,
+    "swiglu_quant": "existing gated path; off in new recipes"
+  },
+  "tile_finalist_variants": {
+    "command": "night_a3_case.py SELECTED_BF16_CASE --tile-batch 4|8 --context CONTEXT --output UNIQUE_OUTPUT --describe",
+    "gates": "Existing supported case on its own source, completed matched BF16 control, measured effective local tile count and fresh memory admission; no cross-lane merge"
+  },
+  "communication": {
+    "control": "existing corresponding-rank FP32 broadcast",
+    "all_reduce": "proposal only; deferred pending broadcast parity, memory and real HCCL evidence"
+  },
+  "remaining_blockers": [
+    "No real deployment describe or target NPU run: original server model/receipt/prompt artifacts are not available locally.",
+    "Memory receipts/budget reviews and actual startup/external HBM bounds still need the subsequently authorized device task.",
+    "C06, boundary bridge, WP8 and WP INT8 remain blocked/deferred.",
+    "Human quality acceptance cannot be fabricated; pending Q3 dependencies stay blocked."
   ],
   "validation_limits": [
-    "All passes are CPU/static contracts, not NPU correctness, media quality, memory feasibility or speedup.",
-    "R1 inherited W8A8 host suite: 18 passed, 1 failed because the old tuple-consumer mock lacks torch_npu for the pinned NZ receipt code; runtime quant code was not changed.",
-    "A broad warmup test-file import was interrupted before collection completed; the isolated warmup CFG regression passes in the 108-test R4 set."
+    "All reported passes are CPU/static contracts, not target-device correctness, quality, memory feasibility or speed.",
+    "One local-bind test is skipped per restricted-sandbox suite; the identical port-allocation check separately passed with CPU local-bind permission.",
+    "33 pre-existing worker E402/F841 diagnostics are unchanged; Ruff comparison verifies no new diagnostics without unrelated cleanup.",
+    "Memory device sampling is a lower bound; allocator peak excludes pre-load startup and does not establish a true full-device HBM peak."
   ]
 }

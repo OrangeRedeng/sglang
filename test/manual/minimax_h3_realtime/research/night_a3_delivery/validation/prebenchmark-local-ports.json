@@ -1,0 +1,5 @@
+{
+  "status": "passed",
+  "tests": 1,
+  "scope": "CPU local HTTP/broker/rendezvous socket bind; outside restricted socket sandbox; no NPU access"
+}
