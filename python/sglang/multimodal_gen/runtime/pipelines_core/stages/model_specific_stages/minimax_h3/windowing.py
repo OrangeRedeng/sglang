@@ -25,6 +25,11 @@ class Window:
     branch: MiniMaxH3DenoiseBranch
     timesteps: list
     context: torch.Tensor | None = None
+    context_audio: torch.Tensor | None = None
+    input_video: slice | None = None
+    input_audio: torch.Tensor | None = None
+    crop_video: slice | None = None
+    crop_audio: slice | None = None
 
 
 def prepare_windows(
@@ -44,19 +49,31 @@ def prepare_windows(
     reuse_workspace=False,
     window_count=2,
     grouping="L",
+    halo=None,
+    blend=None,
+    audio_halo=None,
+    audio_blend=None,
 ):
     frames, height, width = latent_shape
     frame_rows = packed["img_pos"].numel() // frames
     audio_pos = packed["audio_pos"].reshape(-1, audio_t)
     positions = packed["img_position_ids"]
-    if window_count not in (2, 3, 4, 5, 6, 8):
+    if window_count not in (1, 2, 3, 4, 5, 6, 8):
         raise ValueError("H3 supports 2, 3, 4, 5, 6 or 8 temporal windows")
-    if window_count >= 3 and (full_window or anchors or cosine):
+    if window_count >= 3 and anchors and os.getenv("SGLANG_H3_R5") != "1":
         raise ValueError("Three H3 windows require plain fixed/shifted local plans")
-    if full_window:
+    video_times = positions[packed["img_pos"][::frame_rows], 0]
+    audio_times = positions[audio_pos[0], 0]
+    quality_halo = halo is not None
+    if quality_halo:
+        audio_halo = halo if audio_halo is None else audio_halo
+        audio_blend = blend if audio_blend is None else audio_blend
+        if not (0 < blend <= halo < 0.5 and 0 < audio_blend <= audio_halo < 0.5):
+            raise ValueError("Require 0 < blend <= halo < .5 for both modalities")
+    if full_window or window_count == 1:
         ranges = ((0, frames, 0, audio_t),)
         video_ramp = audio_ramp = None
-    elif window_count == 2:
+    elif window_count == 2 and not quality_halo and grouping == "L":
         if frames < 4 or not math.isfinite(overlap) or not 0 < overlap <= 0.5:
             raise ValueError(
                 "H3 window overlap must be in (0, 0.5], with at least four latent frames"
@@ -81,7 +98,11 @@ def prepare_windows(
         video_ramp = _ramp(overlap_frames, device, cosine).repeat_interleave(frame_rows)
         audio_ramp = _ramp(audio_stop - audio_start, device, cosine)
     else:
-        video_ranges = n_window_ranges(frames, overlap, window_count, offset)
+        video_ranges = (
+            halo_ranges(frames, window_count, halo, offset)
+            if quality_halo
+            else n_window_ranges(frames, overlap, window_count, offset)
+        )
         if grouping != "L":
             video_ranges = grouped_ranges(video_ranges, grouping)
         video_times = positions[packed["img_pos"][::frame_rows], 0]
@@ -99,6 +120,23 @@ def prepare_windows(
             )
             for start, stop in video_ranges
         )
+        if quality_halo and audio_halo != halo:
+            audio_ranges = halo_ranges(frames, window_count, audio_halo, offset)
+            if grouping != "L":
+                audio_ranges = grouped_ranges(audio_ranges, grouping)
+            ranges = tuple(
+                (
+                    v0,
+                    v1,
+                    0
+                    if a0 == 0
+                    else int(torch.searchsorted(audio_times, video_times[a0])),
+                    audio_t
+                    if a1 == frames
+                    else int(torch.searchsorted(audio_times, video_times[a1])),
+                )
+                for (v0, v1, _, _), (a0, a1) in zip(ranges, audio_ranges)
+            )
         audio_edges = (
             [0]
             + [
@@ -113,11 +151,12 @@ def prepare_windows(
                 "H3 windows need positive exclusive audio regions and disjoint seams"
             )
         video_ramp = tuple(
-            _ramp(left[1] - right[0], device).repeat_interleave(frame_rows)
+            _ramp(left[1] - right[0], device, cosine).repeat_interleave(frame_rows)
             for left, right in zip(ranges, ranges[1:])
         )
         audio_ramp = tuple(
-            _ramp(left[3] - right[2], device) for left, right in zip(ranges, ranges[1:])
+            _ramp(left[3] - right[2], device, cosine)
+            for left, right in zip(ranges, ranges[1:])
         )
 
     windows = []
@@ -143,12 +182,22 @@ def prepare_windows(
             if anchor_frames
             else None
         )
+        anchor_audio = sorted(
+            {
+                min(audio_t - 1, int(torch.searchsorted(audio_times, video_times[i])))
+                for i in anchor_frames
+            }
+        )
+        anchor_audio = [i for i in anchor_audio if not a_start <= i < a_stop]
+        audio_source = torch.cat(
+            (audio_pos[:, a_start:a_stop], audio_pos[:, anchor_audio]), dim=1
+        )
         layout = minimax_h3_packed_sequence(
             text_len=packed["txt_len"],
             latent_t=v_stop - v_start + len(anchor_frames),
             latent_h=height,
             latent_w=width,
-            audio_t=a_stop - a_start,
+            audio_t=a_stop - a_start + len(anchor_audio),
             include_keyframe_cond=False,
         )
         # Repack physical rows while keeping the original multimodal RoPE IDs.
@@ -156,7 +205,7 @@ def prepare_windows(
         source = torch.cat(
             (
                 packed["text_pos"],
-                audio_pos[:, a_start:a_stop].flatten(),
+                audio_source.flatten(),
                 packed["img_pos"][video],
                 packed["img_pos"][context]
                 if context is not None
@@ -184,19 +233,90 @@ def prepare_windows(
                 branch,
                 timesteps,
                 context.to(device) if context is not None else None,
+                (
+                    torch.arange(audio_pos.numel())
+                    .reshape_as(audio_pos)[:, anchor_audio]
+                    .to(device)
+                    .contiguous()
+                    if anchor_audio
+                    else None
+                ),
             )
         )
 
-    return WindowPredictions(
+    if quality_halo and not full_window and window_count > 1:
+        merge_ranges = halo_ranges(frames, window_count, blend, offset)
+        if not 0 < blend <= halo <= 0.5:
+            raise ValueError(
+                "Require 0 < blend <= halo <= .5 in core-length units per side"
+            )
+        if grouping != "L":
+            merge_ranges = grouped_ranges(merge_ranges, grouping)
+        audio_merge = halo_ranges(frames, window_count, audio_blend, offset)
+        if grouping != "L":
+            audio_merge = grouped_ranges(audio_merge, grouping)
+        merged = []
+        for window, (start, stop), (audio_start, audio_stop), (
+            context_start,
+            context_stop,
+            a0,
+            a1,
+        ) in zip(windows, merge_ranges, audio_merge, ranges):
+            left = (
+                0
+                if audio_start == 0
+                else int(torch.searchsorted(audio_times, video_times[audio_start]))
+            )
+            right = (
+                audio_t
+                if audio_stop == frames
+                else int(torch.searchsorted(audio_times, video_times[audio_stop]))
+            )
+            window.input_video, window.input_audio = window.video, window.audio
+            window.crop_video = slice(
+                (start - context_start) * frame_rows,
+                (stop - context_start) * frame_rows,
+            )
+            window.crop_audio = slice(left - a0, right - a0)
+            window.video = slice(start * frame_rows, stop * frame_rows)
+            window.audio = (
+                torch.arange(audio_pos.numel())
+                .reshape_as(audio_pos)[:, left:right]
+                .to(device)
+                .contiguous()
+            )
+            merged.append((start, stop, left, right))
+        video_ramp = tuple(
+            _ramp(left[1] - right[0], device, cosine).repeat_interleave(frame_rows)
+            for left, right in zip(merged, merged[1:])
+        )
+        audio_ramp = tuple(
+            _ramp(left[3] - right[2], device, cosine)
+            for left, right in zip(merged, merged[1:])
+        )
+
+    if (
+        os.getenv("SGLANG_H3_R5") == "1"
+        and len(windows) == 2
+        and not isinstance(video_ramp, tuple)
+    ):
+        video_ramp, audio_ramp = (video_ramp,), (audio_ramp,)
+    result = WindowPredictions(
         tuple(windows),
         video_ramp,
         audio_ramp,
         ranges,
         latent_shape,
-        video_times if not full_window else None,
-        audio_times if not full_window else None,
+        video_times,
+        audio_times,
         reuse_workspace=reuse_workspace,
     )
+    result.blend_ranges = (
+        tuple(merged)
+        if quality_halo and not full_window and window_count > 1
+        else ranges
+    )
+    return result
 
 
 def _ramp(length, device, cosine=False):
@@ -225,7 +345,7 @@ def n_window_ranges(frames, overlap, count, offset=0):
     """Balanced cores with nominal-window overlap and disjoint seams."""
     if count == 3:
         return three_window_ranges(frames, overlap, offset)
-    if count not in (4, 5, 6, 8) or frames < 2 * count:
+    if count not in (2, 4, 5, 6, 8) or frames < 2 * count:
         raise ValueError("Unsupported H3 window count or empty latent cores")
     if not math.isfinite(overlap) or not 0 < overlap <= 0.5:
         raise ValueError("H3 overlap must be in (0, 0.5]")
@@ -241,16 +361,63 @@ def n_window_ranges(frames, overlap, count, offset=0):
 
 
 def grouped_ranges(ranges, policy):
-    if len(ranges) != 4 or policy not in ("P", "R"):
-        raise ValueError("P/R grouping requires four base windows")
-    groups = ((0, 1), (2, 3)) if policy == "P" else ((0,), (1, 2), (3,))
-    return tuple((ranges[group[0]][0], ranges[group[-1]][1]) for group in groups)
+    if policy not in ("P", "R"):
+        raise ValueError("Expected P/R grouping")
+    first = 0 if policy == "P" else 1
+    groups = [(0,)] if first else []
+    groups += [
+        tuple(range(i, min(i + 2, len(ranges)))) for i in range(first, len(ranges), 2)
+    ]
+    return tuple((ranges[g[0]][0], ranges[g[-1]][1]) for g in groups)
+
+
+def prediction_owners(costs, groups, scheduler="round_robin"):
+    if groups not in (1, 2, 4) or not costs:
+        raise ValueError("Unsupported WP topology or empty plan")
+    if scheduler == "round_robin":
+        return tuple(i % groups for i in range(len(costs)))
+    if scheduler != "cost":
+        raise ValueError("Unknown window scheduler")
+    loads, owners = [0] * groups, [0] * len(costs)
+    for i in sorted(range(len(costs)), key=lambda i: (-costs[i], i)):
+        owner = min(range(groups), key=lambda j: (loads[j], j))
+        owners[i] = owner
+        loads[owner] += costs[i]
+    return tuple(owners)
 
 
 def owned_windows(count, groups, owner):
-    if groups not in (2, 4) or not 0 <= owner < groups or count < groups:
-        raise ValueError("Unsupported WP topology or empty resident group")
+    if groups not in (2, 4) or not 0 <= owner < groups or count < 1:
+        raise ValueError("Unsupported WP topology")
     return tuple(range(owner, count, groups))
+
+
+def halo_ranges(frames, count, fraction, offset=0):
+    if not math.isfinite(fraction) or not 0 < fraction <= 0.5:
+        raise ValueError("Invalid per-side halo/blend fraction")
+    halo = max(1, round(frames / count * fraction))
+    boundaries = (
+        [0] + [round(i * frames / count) + offset for i in range(1, count)] + [frames]
+    )
+    ranges = tuple(
+        (
+            max(0, start - halo) if i else 0,
+            min(frames, stop + halo) if i < count - 1 else frames,
+        )
+        for i, (start, stop) in enumerate(zip(boundaries, boundaries[1:]))
+    )
+    edges = (
+        [0]
+        + [
+            edge
+            for left, right in zip(ranges, ranges[1:])
+            for edge in (right[0], left[1])
+        ]
+        + [frames]
+    )
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError("Halo creates empty exclusive regions or triple overlaps")
+    return ranges
 
 
 def boundary_offsets(frames, overlap, window_count=2):
@@ -317,6 +484,15 @@ class WindowPredictions:
         self.video_times = video_times
         self.audio_times = audio_times
         self.windows = windows
+        self.costs = tuple(
+            int(w.branch.static_kwargs["img_position_ids"].shape[1]) ** 2
+            for w in windows
+        )
+        self.owners = prediction_owners(
+            self.costs,
+            int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1")),
+            os.getenv("SGLANG_H3_WINDOW_SCHEDULER", "round_robin"),
+        )
         self.video_ramp = video_ramp
         self.audio_ramp = audio_ramp
         self.workspace = (
@@ -346,7 +522,44 @@ class WindowPredictions:
             group = get_cfg_group()
             if group.world_size != wp:
                 raise ValueError("WP transport size differs from resident topology")
-            owned = owned_windows(len(self.windows), wp, group.rank_in_group)
+            owned = tuple(
+                i for i, owner in enumerate(self.owners) if owner == group.rank_in_group
+            )
+        if os.getenv("SGLANG_H3_R5") == "1":
+            from sglang.multimodal_gen.runtime.distributed.parallel_state import (
+                get_tp_group,
+                get_sp_group,
+                get_ulysses_parallel_world_size,
+                get_ring_parallel_world_size,
+            )
+            from .night_a3_audit import write
+
+            tp_group, sp_group = get_tp_group(), get_sp_group()
+            ranks = len(os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(","))
+            expected_sp = int(os.environ["H3_SP_SIZE"])
+            if (
+                tp_group.world_size * sp_group.world_size * wp != ranks
+                or sp_group.world_size != expected_sp
+                or get_ulysses_parallel_world_size() != expected_sp
+                or get_ring_parallel_world_size() != 1
+            ):
+                raise ValueError(
+                    "Actual resident topology differs from requested TP/SP/WP"
+                )
+            write(
+                "topology",
+                execution_id,
+                dict(
+                    tp=tp_group.ranks,
+                    sp=sp_group.ranks,
+                    wp=group.ranks
+                    if group is not None
+                    else [tp_group.ranks[tp_group.rank_in_group]],
+                    owner=group.rank_in_group if group is not None else 0,
+                    ulysses=get_ulysses_parallel_world_size(),
+                    ring=get_ring_parallel_world_size(),
+                ),
+            )
         diagnostic_start = None
         if group is not None and profile:
             module = torch.get_device_module(video.device)
@@ -363,21 +576,69 @@ class WindowPredictions:
             try:
                 tag = f"h3_window_s{step}_w{index}"
                 with maybe_record_function(f"{tag}_prepare", enabled=profile):
-                    video_rows = video[window.video]
+                    video_rows = video[
+                        window.input_video
+                        if window.input_video is not None
+                        else window.video
+                    ]
                     if window.context is not None:
                         video_rows = torch.cat(
                             (video_rows, video.index_select(0, window.context))
                         )
+                    audio_rows = audio.index_select(
+                        0,
+                        (
+                            window.input_audio
+                            if window.input_audio is not None
+                            else window.audio
+                        ).flatten(),
+                    )
+                    if window.context_audio is not None:
+                        channels = window.audio.shape[0]
+                        audio_rows = torch.cat(
+                            (
+                                audio_rows.reshape(channels, -1, audio.shape[-1]),
+                                audio.index_select(
+                                    0, window.context_audio.flatten()
+                                ).reshape(channels, -1, audio.shape[-1]),
+                            ),
+                            dim=1,
+                        ).flatten(0, 1)
                     kwargs = window.branch.forward_kwargs(
                         video_rows=video_rows,
-                        audio_rows=audio.index_select(0, window.audio.flatten()),
+                        audio_rows=audio_rows,
                         step_timesteps=window.timesteps[step],
                         adaln_slot=slot,
                     )
                 with maybe_record_function(f"{tag}_dit", enabled=profile):
                     v, a = forward(model, kwargs, step)
                     if window.context is not None:
-                        v = v[: window.video.stop - window.video.start]
+                        v = v[
+                            : (
+                                window.input_video
+                                if window.input_video is not None
+                                else window.video
+                            ).stop
+                            - (
+                                window.input_video
+                                if window.input_video is not None
+                                else window.video
+                            ).start
+                        ]
+                    if window.context_audio is not None:
+                        count = (
+                            window.input_audio
+                            if window.input_audio is not None
+                            else window.audio
+                        ).shape[1]
+                        a = a.reshape(window.audio.shape[0], -1, a.shape[-1])[
+                            :, :count
+                        ].reshape(-1, a.shape[-1])
+                    if window.crop_video is not None:
+                        v = v[window.crop_video]
+                        a = a.reshape(window.input_audio.shape[0], -1, a.shape[-1])[
+                            :, window.crop_audio
+                        ].reshape(-1, a.shape[-1])
                     outputs.append((v, a))
             except Exception as error:
                 if group is None:
@@ -408,9 +669,20 @@ class WindowPredictions:
                 group.all_reduce(torch.zeros(1, dtype=torch.int32, device=video.device))
                 module.synchronize(video.device)
                 arrived = time.perf_counter()
+            metrics = {}
             outputs = exchange_predictions(
-                group, outputs, self.windows, video, audio, local_error
+                group,
+                outputs,
+                self.windows,
+                video,
+                audio,
+                local_error,
+                self.owners,
+                metrics,
             )
+            from .night_a3_audit import write
+
+            write(f"communication-s{step}", execution_id, metrics)
         if group is not None and profile:
             module.synchronize(video.device)
             exchanged = time.perf_counter()
@@ -430,6 +702,10 @@ class WindowPredictions:
                 group.rank_in_group,
                 step,
                 dict(
+                    collective_calls=2 * len(outputs) + 2,
+                    exchange="reference_broadcast",
+                    owners=self.owners,
+                    estimated_attention_cost=self.costs,
                     compute_s=compute_end - diagnostic_start,
                     idle_control_s=arrived - compute_end,
                     communication_control_s=exchanged - arrived,
@@ -577,8 +853,11 @@ class WindowPredictions:
         return video_out, audio_out.transpose(0, 1).flatten(0, 1)
 
 
-def exchange_predictions(group, outputs, windows, video, audio, local_error=None):
+def exchange_predictions(
+    group, outputs, windows, video, audio, local_error=None, owners=None, metrics=None
+):
     # All corresponding ranks exchange in window order using pre-created CFG groups.
+    started = time.perf_counter()
     failed = group.all_reduce(
         torch.tensor(
             [int(local_error is not None)], device=video.device, dtype=torch.int32
@@ -588,7 +867,18 @@ def exchange_predictions(group, outputs, windows, video, audio, local_error=None
         raise RuntimeError(
             "H3 WP window preparation/forward failed in a resident group"
         ) from local_error
+    control_s = time.perf_counter() - started
+    packed = os.getenv("SGLANG_H3_PACKED_AV_EXCHANGE") == "1"
+    allocated = payload = 0
+    allocation_s = 0.0
+    exchange_start = time.perf_counter()
+    owners = (
+        owners
+        if owners is not None
+        else tuple(i % group.world_size for i in range(len(windows)))
+    )
     for index, window in enumerate(windows):
+        allocating = time.perf_counter()
         if outputs[index] is None:
             v = torch.empty(
                 (window.video.stop - window.video.start, video.shape[-1]),
@@ -600,11 +890,46 @@ def exchange_predictions(group, outputs, windows, video, audio, local_error=None
                 device=audio.device,
                 dtype=torch.float32,
             )
+            allocated += (v.numel() + a.numel()) * 4
         else:
+            for value in outputs[index]:
+                allocated += (
+                    value.numel()
+                    * 4
+                    * (
+                        int(value.dtype != torch.float32)
+                        + int(not value.is_contiguous())
+                    )
+                )
             v, a = (value.float().contiguous() for value in outputs[index])
-        outputs[index] = (
-            group.broadcast(v, src=index % group.world_size),
-            group.broadcast(a, src=index % group.world_size),
+        allocation_s += time.perf_counter() - allocating
+        payload += (v.numel() + a.numel()) * 4
+        if packed:
+            allocating = time.perf_counter()
+            buffer = torch.cat((v.flatten(), a.flatten()))
+            allocated += buffer.numel() * buffer.element_size()
+            allocation_s += time.perf_counter() - allocating
+            buffer = group.broadcast(buffer, src=owners[index])
+            outputs[index] = (
+                buffer[: v.numel()].view_as(v),
+                buffer[v.numel() :].view_as(a),
+            )
+        else:
+            outputs[index] = (
+                group.broadcast(v, src=owners[index]),
+                group.broadcast(a, src=owners[index]),
+            )
+    if metrics is not None:
+        metrics.update(
+            collective_calls=1 + len(windows) * (1 if packed else 2),
+            logical_prediction_bytes=payload,
+            explicit_allocation_bytes=allocated,
+            allocation_enqueue_s=allocation_s,
+            control_wait_s=control_s,
+            broadcast_enqueue_s=time.perf_counter() - exchange_start,
+            owners=list(owners),
+            exchange="packed" if packed else "reference",
+            timing_scope="host enqueue and synchronized failure control; no device bandwidth or isolated idle estimate",
         )
     return outputs
 

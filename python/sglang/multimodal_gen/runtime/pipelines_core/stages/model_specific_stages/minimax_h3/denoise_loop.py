@@ -564,6 +564,7 @@ def minimax_h3_denoise_loop(
     window_forward: Callable | None = None,
     global_steps: int = 0,
     window_policy: str | None = None,
+    distributed_global_windows: bool = False,
     window_timestep_bits: Sequence[tuple[int, ...]] | None = None,
     positive: MiniMaxH3DenoiseBranch,
     initial_video_rows: torch.Tensor,
@@ -714,7 +715,7 @@ def minimax_h3_denoise_loop(
 
             slot = None if adaln_plan_slots is None else adaln_plan_slots[step]
             local_step = window_forward is not None and (
-                window_policy[step] != "G"
+                (window_policy[step] != "G" or distributed_global_windows)
                 if window_policy is not None
                 else step >= global_steps
             )

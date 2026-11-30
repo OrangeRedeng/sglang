@@ -18,7 +18,8 @@ if [[ ${1:-} != --inside ]]; then
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
         H3_SP_SIZE H3_RING_SIZE SGLANG_H3_LASER_SP8_PAD_HEADS \
-        H3_ADALN_ONLINE H3_SEAM_POLICY \
+        H3_ADALN_ONLINE H3_SEAM_POLICY H3_R5 SGLANG_PERF_LOG_DIR SGLANG_H3_R5 SGLANG_H3_GLOBAL_ANCHORS SGLANG_H3_PACKED_AV_EXCHANGE SGLANG_H3_WINDOW_SCHEDULER SGLANG_H3_WINDOW_FUSION \
+        SGLANG_H3_WINDOW_COUNTS SGLANG_H3_OVERLAP_SCHEDULE SGLANG_H3_VIDEO_HALO SGLANG_H3_AUDIO_HALO SGLANG_H3_VIDEO_BLEND SGLANG_H3_AUDIO_BLEND \
         H3_SOURCE_SHA H3_SOURCE_ROOT H3_LAUNCHER SGLANG_H3_WINDOW_WORKSPACE \
         SGLANG_H3_VAE_TILE_SHAPE SGLANG_H3_VAE_TILE_MIN_FREE_BYTES SGLANG_H3_NPU_FRAME_TRANSFER \
         SGLANG_H3_LASER_DIRECT_POSTPROCESS SGLANG_H3_NPU_FUSED_MODULATION \
@@ -160,8 +161,8 @@ wp=${SGLANG_H3_WINDOW_PARALLEL:-1}
 if [[ ! "$wp" =~ ^(1|2|4)$ ]] || (( devices % (sp * wp) != 0 )); then
     echo "Invalid WP dimension; require TP x SP x WP = devices." >&2; exit 2
 fi
-if [[ "$wp" != 1 && ( "$devices" != 8 || "$ring" != 1 || ! "$case_id" =~ ^W[2-4]$ || "$family" != flashgen4 ) ]]; then
-    echo "WP2/4 requires exactly eight A3 NPUs and FlashGen4 windows." >&2; exit 2
+if [[ "$wp" != 1 && ( ( "$devices" != 8 && "$devices" != 16 ) || "$ring" != 1 || ! "$case_id" =~ ^W[2-4]$ || "$family" != flashgen4 ) ]]; then
+    echo "WP2/4 requires eight or sixteen A3 NPUs and FlashGen4 windows." >&2; exit 2
 fi
 tp=$((devices / (sp * wp)))
 if (( tp < 1 )); then
@@ -189,7 +190,9 @@ for device in "${visible_devices[@]}"; do
     seen_devices[$device]=1
 done
 if [[ -v H3_ATTENTION_BACKEND ]]; then
-    if [[ "$case_id" != B0 || "$devices" != 8 ||
+    if [[ ${H3_R5:-0} == 1 ]]; then
+        [[ "$devices" == 16 && "$family" == flashgen4 && "$H3_ATTENTION_BACKEND" =~ ^(laser_attn|fa)$ ]] || { echo "Invalid R5 backend/workload" >&2; exit 2; }
+    elif [[ "$case_id" != B0 || "$devices" != 8 ||
         ( "$H3_ATTENTION_BACKEND" != fa && "$H3_ATTENTION_BACKEND" != ascend_sparse_attn ) ]]; then
         echo "The H08 attention override requires eight-device B0 and fa or ascend_sparse_attn." >&2
         exit 2
@@ -376,6 +379,7 @@ if [[ "$wp" != 1 ]]; then
     fi
     args+=(--cfg-parallel-size "$wp" --use-fsdp-inference false --dit-layerwise-offload false --warmup-num-frames 107 --dist-timeout 120)
 fi
+if [[ ${H3_R5:-0} == 1 && "$wp" == 1 ]]; then args+=(--warmup-num-frames 107); fi
 if [[ ${H3_NIGHT_A3:-0} == 1 ]]; then
     case ${H3_TILE_BATCH:-2} in 2|4|8) ;; *) echo "Unsupported tile batch" >&2; exit 2 ;; esac
     args+=(--dit-layerwise-offload false --use-fsdp-inference false --dist-timeout 120)
@@ -617,6 +621,7 @@ comparison = dict(
     tracked_dirty=bool(git_state["diff"]),
     visible_devices=[int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")],
     window_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE", "0"),
+    r5=os.getenv("SGLANG_H3_R5") == "1",
     window_count=int(os.environ["SGLANG_H3_WINDOW_COUNT"]),
     window_policy=os.getenv("SGLANG_H3_WINDOW_POLICY", "LLLL"),
     window_overlap=float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08")),
@@ -699,6 +704,11 @@ elif mode == "global-local":
 window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
 evaluations = sum({"G":1,"L":window_count,"P":2,"R":3}[kind] for kind in policy) if mode in ("local", "global-local") else steps
 wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
+r5_plans = None
+if os.getenv("SGLANG_H3_R5") == "1":
+    receipt = next(out.glob("geometry-*-rank-0.json"))
+    r5_plans = json.loads(receipt.read_text())["geometry"]["plans"]
+    evaluations = sum(len(plan["owners"]) for plan in r5_plans.values())
 updates_expected = steps
 continuation_chunks = 0
 if os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1":
@@ -740,7 +750,10 @@ for line in (out / "server.log").read_text().splitlines():
         request, rank, updates, nfe = execution.groups()
         rank, updates, nfe = int(rank), int(updates), int(nfe)
         owner = rank // (len(os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")) // wp)
-        expected_nfe = sum(len(range(owner, {"L":window_count,"P":2,"R":3}[kind], wp)) for kind in policy) if wp > 1 else evaluations
+        expected_nfe = sum(len(range(owner, {"G":1,"L":window_count,"P":2,"R":3}[kind], wp)) for kind in policy) if wp > 1 else evaluations
+        if r5_plans is not None:
+            topology = next(json.loads(p.read_text()) for p in out.glob(f"topology-*-rank-{rank}.json") if json.loads(p.read_text())["request_id"] == request)
+            expected_nfe = sum(plan["owners"].count(topology["owner"]) for plan in r5_plans.values())
         if str(rank) in rank_counts[request] or (updates, nfe) != (updates_expected, expected_nfe):
             raise RuntimeError(f"Invalid/duplicate per-rank execution counters: {line}")
         rank_counts[request][str(rank)] = dict(scheduler_updates=updates, dit_evaluations=nfe)

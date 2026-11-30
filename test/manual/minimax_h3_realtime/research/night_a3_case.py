@@ -111,6 +111,56 @@ def environment(case, context, output, prompt, features):
             SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=case["guide_frames"],
         )
     env.update(features.get("case_env", {}).get(case["id"], {}))
+    if case["id"] == "R5":
+        cfg = context["r5"]
+        require(not (case["policy"] == "LLLL" and str(cfg.get("counts", str(case["windows"]) * 4)) == "8888"), "W8 LLLL was explicitly quality rejected")
+        require(ranks == 16, "R5 campaign requires exactly sixteen devices")
+        require(
+            int(case["tp"]) in (1, 2, 4, 8) and sp in (1, 2, 4, 8),
+            "Unsupported R5 topology",
+        )
+        require(
+            cfg.get("backend", "laser_attn") in ("laser_attn", "fa"),
+            "Unsupported R5 backend",
+        )
+        require(
+            not (
+                cfg.get("backend", "laser_attn") == "fa"
+                and (56 // int(case["tp"])) % sp
+            ),
+            "FA topology requires TP-local heads divisible by SP; choose a compatible backend explicitly",
+        )
+        env.update(
+            SGLANG_PERF_LOG_DIR=str(Path(output).resolve() / "stage-metrics"),
+            H3_R5="1",
+            SGLANG_H3_R5="1",
+            H3_LASER16="0",
+            H3_ATTENTION_BACKEND=cfg.get("backend", "laser_attn"),
+            H3_ADALN_ONLINE=cfg.get("adaln", "true"),
+            H3_SEAM_POLICY="fixed",
+            H3_TILE_BATCH=str(cfg.get("tile_batch", 2)),
+            H3_REPEATS=str(cfg.get("repeats", 1)),
+            SGLANG_H3_WINDOW_FUSION="cosine",
+            SGLANG_H3_WINDOW_SCHEDULER=cfg.get("scheduler", "cost"),
+        )
+        require(env["H3_ADALN_ONLINE"] in ("true", "false"), "Invalid AdaLN mode")
+        require(int(env["H3_REPEATS"]) in (1, 2, 3), "R5 repeats must be 1..3")
+        env["SGLANG_H3_LASER_SP8_PAD_HEADS"] = (
+            "1" if sp > 1 and cfg.get("backend", "laser_attn") == "laser_attn" else "0"
+        )
+        env["SGLANG_H3_GLOBAL_ANCHORS"] = "1" if cfg.get("anchors", False) else "0"
+        env["SGLANG_H3_PACKED_AV_EXCHANGE"] = "1" if cfg.get("packed", False) else "0"
+        for key, target in dict(
+            video_halo="VIDEO_HALO",
+            audio_halo="AUDIO_HALO",
+            video_blend="VIDEO_BLEND",
+            audio_blend="AUDIO_BLEND",
+            counts="WINDOW_COUNTS",
+            overlap="OVERLAP_SCHEDULE",
+        ).items():
+            if key in cfg:
+                env["SGLANG_H3_" + target] = str(cfg[key])
+
     return env
 
 
@@ -134,6 +184,39 @@ def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=N
     )
     if override:
         case.update(override)
+    if case_id == "R5":
+        cfg = context["r5"]
+        require(
+            set(cfg)
+            <= {
+                "tp",
+                "sp",
+                "wp",
+                "windows",
+                "policy",
+                "backend",
+                "video_halo",
+                "audio_halo",
+                "video_blend",
+                "audio_blend",
+                "counts",
+                "overlap",
+                "scheduler",
+                "tile_batch",
+                "repeats",
+                "adaln",
+                "anchors",
+                "packed",
+            },
+            "Unknown R5 setting",
+        )
+        case.update(
+            {
+                key: str(cfg[key])
+                for key in ("tp", "sp", "wp", "windows", "policy")
+                if key in cfg
+            }
+        )
     devices = context["devices"]
     ranks = len(devices)
     require(

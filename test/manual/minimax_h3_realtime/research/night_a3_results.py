@@ -73,22 +73,46 @@ def finalize(result, root, prelaunch):
     count = int(result["resolved"]["windows"])
     chunks = int(result["resolved"]["chunks"])
     wp = int(result["resolved"]["wp"])
-    for request in requests:
-        for rank in range(ranks):
-            owner = rank // (ranks // wp)
-            physical = chunks * sum(
-                len(range(owner, {"L": count, "P": 2, "R": 3}[kind], wp))
-                for kind in result["resolved"]["policy"]
-            )
-            if execution.get((request, rank)) != (4 * chunks, physical):
-                raise ValueError(
-                    "Missing/incorrect all-rank warmup or measured scheduler/forward receipt"
-                )
     rows = read_rank_receipts(root, "geometry", requests, ranks)
     geometries = [row["geometry"] for row in rows.values()]
     if not geometries or any(row != geometries[0] for row in geometries):
         raise ValueError("Warmup/measured or rank geometry disagrees")
     geometry = geometries[0]
+    r5 = result["env"].get("SGLANG_H3_R5") == "1"
+    topologies = read_rank_receipts(root, "topology", requests, ranks) if r5 else {}
+    if r5:
+        for (_, rank), topology in topologies.items():
+            if (
+                any(
+                    len(topology[name]) != int(result["resolved"][name])
+                    or rank not in topology[name]
+                    for name in ("tp", "sp", "wp")
+                )
+                or topology["ulysses"] != int(result["resolved"]["sp"])
+                or topology["ring"] != 1
+            ):
+                raise ValueError(
+                    "Actual TP/SP/WP group membership differs from requested topology"
+                )
+    for request in requests:
+        for rank in range(ranks):
+            owner = rank // (ranks // wp)
+            if r5:
+                owner = topologies[request, rank]["owner"]
+                if len(geometry["plans"]) != 4:
+                    raise ValueError("R5 requires four prepared step plans")
+                physical = sum(
+                    plan["owners"].count(owner) for plan in geometry["plans"].values()
+                )
+            else:
+                physical = chunks * sum(
+                    len(range(owner, {"G": 1, "L": count, "P": 2, "R": 3}[kind], wp))
+                    for kind in result["resolved"]["policy"]
+                )
+            if execution.get((request, rank)) != (4 * chunks, physical):
+                raise ValueError(
+                    "Missing/incorrect scheduler or physical ownership receipt"
+                )
     if (
         result["expected_geometry"] is not None
         and geometry != result["expected_geometry"]

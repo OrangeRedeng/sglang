@@ -22,6 +22,21 @@ RUNTIME_KEYS = (
 )
 
 
+R5_KEYS = (
+    "SGLANG_H3_R5",
+    "SGLANG_H3_WINDOW_SCHEDULER",
+    "SGLANG_H3_WINDOW_FUSION",
+    "SGLANG_H3_WINDOW_COUNTS",
+    "SGLANG_H3_OVERLAP_SCHEDULE",
+    "SGLANG_H3_VIDEO_HALO",
+    "SGLANG_H3_AUDIO_HALO",
+    "SGLANG_H3_VIDEO_BLEND",
+    "SGLANG_H3_AUDIO_BLEND",
+    "SGLANG_H3_GLOBAL_ANCHORS",
+    "SGLANG_H3_PACKED_AV_EXCHANGE",
+)
+
+
 def digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
@@ -74,7 +89,11 @@ def contract(case, env, source, checkpoint, prompt_hash):
             guide_frames=case["guide_frames"],
             hierarchical=env.get("SGLANG_H3_HIERARCHICAL", "0"),
         ),
-        runtime={key: env.get(key, "0") for key in RUNTIME_KEYS},
+        runtime={
+            key: env.get(key, "0")
+            for key in RUNTIME_KEYS
+            + (R5_KEYS if env.get("SGLANG_H3_R5") == "1" else ())
+        },
         placement=dict(
             text_encoder="layerwise-offload",
             dit="resident",

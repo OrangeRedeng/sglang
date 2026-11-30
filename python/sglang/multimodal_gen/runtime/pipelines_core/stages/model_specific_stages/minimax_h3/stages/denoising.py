@@ -843,9 +843,10 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             if (
                 not current_platform.is_npu()
                 or is_ascend_950()
-                or server_args.num_gpus != 8
-                or server_args.tp_size * server_args.sp_degree * wp != 8
-                or server_args.tp_size not in (1, 2)
+                or server_args.num_gpus not in (8, 16)
+                or server_args.tp_size * server_args.sp_degree * wp
+                != server_args.num_gpus
+                or server_args.tp_size not in (1, 2, 4, 8)
                 or server_args.ring_degree != 1
                 or server_args.dp_size != 1
                 or server_args.cfg_parallel_degree != wp
@@ -860,7 +861,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 or batch.do_classifier_free_guidance
             ):
                 raise ValueError(
-                    "WP requires exactly eight A3 NPUs, TP1/2, fixed resident groups, BF16 T2VA and real CFG disabled"
+                    "WP requires eight or sixteen A3 NPUs, TP1/2/4/8, fixed resident groups, BF16 T2VA and real CFG disabled"
                 )
             if os.getenv("SGLANG_H3_WINDOW_MODE") != "global-local":
                 raise ValueError("WP requires explicit windows; no native fallback")
@@ -1108,6 +1109,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 evaluations += 1
                 return result
 
+            r5 = os.getenv("SGLANG_H3_R5") == "1"
             windows = None
             window_forward = None
             window_policy = None
@@ -1183,15 +1185,26 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         raise ValueError(
                             "H3 seam policies require global-local windowing"
                         )
-                    if window_count >= 3 and seam_policy not in ("fixed", "shifted"):
+                    if (
+                        not r5
+                        and window_count >= 3
+                        and seam_policy not in ("fixed", "shifted")
+                    ):
                         raise ValueError(
                             "Multiple H3 windows support only fixed/shifted seams"
                         )
-                    if wp > 1 and (
-                        window_policy not in ("LLLL", "PLRL", "PRLL")
-                        or seam_policy not in ("fixed", "shifted")
-                        or (window_policy != "LLLL" and (wp != 2 or window_count != 4))
-                        or (window_count % wp and (window_count, wp) != (6, 4))
+                    if (
+                        not r5
+                        and wp > 1
+                        and (
+                            window_policy not in ("LLLL", "PLRL", "PRLL")
+                            or seam_policy not in ("fixed", "shifted")
+                            or (
+                                window_policy != "LLLL"
+                                and (wp != 2 or window_count != 4)
+                            )
+                            or (window_count % wp and (window_count, wp) != (6, 4))
+                        )
                     ):
                         raise ValueError(
                             "WP requires balanced LLLL or fixed WP2 W4 PLRL/PRLL"
@@ -1203,11 +1216,28 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         else (0,)
                     )
                     plans = {}
-                    for offset, kind in [
-                        (off, kind)
-                        for off in offsets
-                        for kind in sorted(set(window_policy) - {"G"})
-                    ]:
+                    specs = None
+                    if r5:
+                        from ..r5_planning import step_specs
+
+                        if num_steps != 4 or seam_policy not in (
+                            "fixed",
+                            "shifted",
+                            "cosine",
+                        ):
+                            raise ValueError(
+                                "R5 requires four native steps and fixed/shifted/cosine seams"
+                            )
+                        specs = step_specs(os.environ, window_policy, window_count)
+                        entries = [(i, 0, spec["kind"]) for i, spec in enumerate(specs)]
+                    else:
+                        entries = [
+                            (off if kind == "L" else (off, kind), off, kind)
+                            for off in offsets
+                            for kind in sorted(set(window_policy) - {"G"})
+                        ]
+                    for key, offset, kind in entries:
+                        spec = specs[key] if specs is not None else {}
                         plan = prepare_windows(
                             packed,
                             tags,
@@ -1215,16 +1245,30 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             latent_shape=(ctx.latent_t, ctx.latent_h, ctx.latent_w),
                             audio_t=ctx.audio_t,
                             sigmas=ctx.sigmas,
-                            overlap=overlap,
+                            overlap=spec.get("overlap", overlap),
                             device=device,
-                            full_window=mode == "repack",
+                            full_window=mode == "repack" or spec.get("count") == 1,
                             offset=offset,
-                            cosine=seam_policy == "cosine",
-                            anchors=seam_policy == "context",
+                            cosine=seam_policy == "cosine"
+                            or (
+                                r5 and os.getenv("SGLANG_H3_WINDOW_FUSION") == "cosine"
+                            ),
+                            anchors=seam_policy == "context"
+                            or (r5 and os.getenv("SGLANG_H3_GLOBAL_ANCHORS") == "1"),
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
-                            window_count=window_count,
+                            window_count=spec.get("count", window_count),
                             grouping=kind,
+                            **{
+                                name: spec[name]
+                                for name in (
+                                    "halo",
+                                    "blend",
+                                    "audio_halo",
+                                    "audio_blend",
+                                )
+                                if name in spec
+                            },
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1241,7 +1285,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 shared_conditioning=emb,
                             )
                             _precompute_rope_cache(model, window.branch, device=device)
-                        plans[offset if kind == "L" else (offset, kind)] = plan
+                        plans[key] = plan
                     windows = plans[0]
                     if get_world_rank() == 0:
                         logger.info(
@@ -1291,7 +1335,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         elif seam_policy == "adaptive":
                             reason = "initial_center" if not step else "single_bucket"
                         kind = window_policy[step]
-                        plan = plans[offset if kind == "L" else (offset, kind)]
+                        plan = plans[
+                            step if r5 else (offset if kind == "L" else (offset, kind))
+                        ]
                         report = (
                             {}
                             if batch.profile
@@ -1311,7 +1357,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             execution_id=batch.request_id,
                         )
                         if report is not None:
-                            if window_count >= 3:
+                            if len(plan.ranges) != 2 or window_count >= 3:
                                 report.update(
                                     ranges=plan.ranges,
                                     offset=offset,
@@ -1504,7 +1550,12 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 ],
                                 step_policy=window_policy or "G" * num_steps,
                                 plans={
-                                    str(key): plan_geometry(value, window_count)
+                                    str(key): plan_geometry(
+                                        value,
+                                        specs[key]["count"]
+                                        if specs is not None
+                                        else window_count,
+                                    )
                                     for key, value in plans.items()
                                 }
                                 if windows is not None
@@ -1521,6 +1572,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     model_forward=forward_dit,
                     window_forward=window_forward,
                     window_policy=window_policy,
+                    distributed_global_windows=r5,
                     window_timestep_bits=window_timestep_bits,
                     positive=positive,
                     initial_video_rows=initial_video,
@@ -1585,9 +1637,13 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             "video_rows=%d audio_rows=%d window_rows=%s sigma_video=%s sigma_audio=%s",
                             mode or "native",
                             updates,
-                            sum(
-                                {"L": window_count, "P": 2, "R": 3}[kind]
-                                for kind in window_policy
+                            (
+                                sum(len(plan.windows) for plan in plans.values())
+                                if r5
+                                else sum(
+                                    {"L": window_count, "P": 2, "R": 3}[kind]
+                                    for kind in window_policy
+                                )
                             )
                             if wp > 1
                             else evaluations,

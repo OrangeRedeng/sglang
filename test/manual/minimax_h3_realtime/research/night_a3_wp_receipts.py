@@ -17,14 +17,38 @@ def validate(root):
         json.loads(line) for line in (root / "samples.jsonl").read_text().splitlines()
     ]
     requests = {row["response"]["id"] for row in samples}
-    expected = {
-        (request, rank, step, window)
-        for request in requests
-        for step, kind in enumerate(policy)
-        for window in range({"L": count, "P": 2, "R": 3}[kind])
-        for rank in range(8)
-        if rank // (8 // wp) == window % wp
-    }
+    ranks = len(comparison["visible_devices"])
+    if comparison.get("r5"):
+        expected = set()
+        owners = {}
+        for path in root.glob("geometry-*-rank-*.json"):
+            receipt = json.loads(path.read_text())
+            request, rank = receipt["request_id"], receipt["rank"]
+            if request not in requests:
+                continue
+            topology = next(
+                json.loads(p.read_text())
+                for p in root.glob(f"topology-*-rank-{rank}.json")
+                if json.loads(p.read_text())["request_id"] == request
+            )
+            for step, plan in receipt["geometry"]["plans"].items():
+                for window, owner in enumerate(plan["owners"]):
+                    owners[request, int(step), window] = owner
+                    if topology["owner"] == owner:
+                        expected.add((request, rank, int(step), window))
+    else:
+        expected = {
+            (request, rank, step, window)
+            for request in requests
+            for step, kind in enumerate(policy)
+            for window in range({"G": 1, "L": count, "P": 2, "R": 3}[kind])
+            for rank in range(ranks)
+            if rank // (ranks // wp) == window % wp
+        }
+        owners = {
+            (request, step, window): window % wp
+            for request, _, step, window in expected
+        }
     seen = set()
     pattern = re.compile(
         r"H3 WP execution request=(\S+) rank=(\d+) group=(\d+) step=(\d+) window=(\d+) execution_id=(\S+)"
@@ -38,7 +62,7 @@ def validate(root):
             if (
                 key in seen
                 or key not in expected
-                or group != window % wp
+                or group != owners.get((request, step, window))
                 or ident != f"{request}:{step}:{window}"
             ):
                 raise ValueError("Invalid/duplicate WP rank ownership receipt")

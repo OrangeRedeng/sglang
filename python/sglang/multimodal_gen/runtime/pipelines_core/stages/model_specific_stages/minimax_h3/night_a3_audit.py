@@ -31,13 +31,34 @@ def plan_geometry(plan, count):
     channels = plan.windows[0].audio.shape[0]
     ranges = [list(row) for row in plan.ranges]
     return dict(
+        anchor_video_rows=[
+            w.context.tolist() if w.context is not None else [] for w in plan.windows
+        ],
+        anchor_audio_rows=[
+            w.context_audio.tolist() if w.context_audio is not None else []
+            for w in plan.windows
+        ],
+        owners=list(plan.owners),
+        estimated_attention_cost=list(plan.costs),
+        packed_total_rows=[
+            w.branch.static_kwargs["img_position_ids"].shape[1] for w in plan.windows
+        ],
+        packed_text_rows=[
+            w.branch.static_kwargs["packed_seq_params"]["txt_len"] for w in plan.windows
+        ],
+        scheduler=os.getenv("SGLANG_H3_WINDOW_SCHEDULER", "round_robin"),
         context_ranges=ranges,
         blend_ranges=[list(row) for row in getattr(plan, "blend_ranges", plan.ranges)],
         overlap_units="full_latent_time" if count == 2 else "nominal_window_time",
         video_unique_rows=frames * video_rows,
         audio_unique_rows=audio_t * channels,
-        video_processed_rows=sum((b - a) * video_rows for a, b, _, _ in ranges),
-        audio_processed_rows=sum((b - a) * channels for _, _, a, b in ranges),
+        video_processed_rows=sum((b - a) * video_rows for a, b, _, _ in ranges)
+        + sum(w.context.numel() if w.context is not None else 0 for w in plan.windows),
+        audio_processed_rows=sum((b - a) * channels for _, _, a, b in ranges)
+        + sum(
+            w.context_audio.numel() if w.context_audio is not None else 0
+            for w in plan.windows
+        ),
         video_duplicated_rows=(sum(b - a for a, b, _, _ in ranges) - frames)
         * video_rows,
         audio_duplicated_rows=(sum(b - a for _, _, a, b in ranges) - audio_t)
