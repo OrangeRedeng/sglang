@@ -3,6 +3,7 @@
 
 import argparse
 from dataclasses import asdict, replace
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -19,6 +20,7 @@ from runner import probe_media, save
 
 
 DEVICE_BUDGET_BY_MODE = {"continuation": 16, "anchor_parallel": 8}
+AUDIO_SAMPLE_RATE = 32000
 
 
 def plan(config):
@@ -35,7 +37,7 @@ def plan(config):
     budget = DEVICE_BUDGET_BY_MODE[mode]
     if not math.isfinite(config["duration_s"]) or config["duration_s"] <= 0:
         raise ValueError("duration_s must be positive and finite")
-    total = math.ceil(config["duration_s"] * 24)
+    total = round(config["duration_s"] * 24)
     total = max(5, total + (5 - total) % 17)
     window = config.get("window_frames", 124)
     overlap = config.get("overlap_frames", 1)
@@ -49,6 +51,8 @@ def plan(config):
     tasks = [
         replace(task, sampled_frames=max(107, task.sampled_frames)) for task in tasks
     ]
+    if type(config.get("stitch_raw", False)) is not bool:
+        raise ValueError("stitch_raw must be a boolean")
     if config.get("first_frame") and not Path(config["first_frame"]).is_file():
         raise ValueError("first_frame must exist on the shared filesystem")
     deployment = config.get("deployment", {})
@@ -226,15 +230,27 @@ class Client:
             raise
 
 
-def trim_chunk(source, task, destination, timeout):
+def audio_boundary(frame):
+    return round(Fraction(frame * AUDIO_SAMPLE_RATE, 24))
+
+
+def trim_filters(task, index=0):
     first = task.commit_start - task.start
-    count = task.stop - task.commit_start
-    stop = first + count
-    # Keep RGB frame indices and audio timestamps on the same committed interval.
-    graph = (
-        f"[0:v]trim=start_frame={first}:end_frame={stop},setpts=PTS-STARTPTS[v];"
-        f"[0:a]atrim=start={first / 24:.12f}:end={stop / 24:.12f},asetpts=PTS-STARTPTS[a]"
+    stop = task.stop - task.start
+    # Round absolute boundaries before subtracting the source origin, so
+    # adjacent committed intervals cover exactly round(total_frames * SR / FPS).
+    origin = audio_boundary(task.start)
+    audio_first = audio_boundary(task.commit_start) - origin
+    audio_stop = audio_boundary(task.stop) - origin
+    return (
+        f"[{index}:v]trim=start_frame={first}:end_frame={stop},setpts=PTS-STARTPTS",
+        f"[{index}:a]atrim=start_sample={audio_first}:end_sample={audio_stop},asetpts=N/SR/TB",
     )
+
+
+def trim_chunk(source, task, destination, timeout):
+    video, audio = trim_filters(task)
+    graph = f"{video}[v];{audio}[a]"
     run_media(
         [
             "ffmpeg",
@@ -295,6 +311,49 @@ def concatenate(parts, directory, timeout):
     return destination
 
 
+def concatenate_raw(records, tasks, directory, timeout):
+    command = ["ffmpeg", "-v", "error"]
+    filters = []
+    for index, (record, task) in enumerate(zip(records, tasks)):
+        command.extend(["-i", record["raw"]])
+        video, audio = trim_filters(task, index)
+        filters.extend([f"{video}[v{index}]", f"{audio}[a{index}]"])
+    count = len(tasks)
+    # Separate timelines avoid AV concat's per-segment silence padding and
+    # container-duration rounding; each RGB frame and PCM sample is kept once.
+    filters.extend(
+        [
+            "".join(f"[v{i}]" for i in range(count))
+            + f"concat=n={count}:v=1:a=0,setpts=N/(24*TB)[v]",
+            "".join(f"[a{i}]" for i in range(count))
+            + f"concat=n={count}:v=0:a=1,asetpts=N/SR/TB[a]",
+        ]
+    )
+    destination = directory / "output.mp4"
+    command.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(destination),
+        ]
+    )
+    run_media(command, timeout)
+    return destination
+
+
 def generate(config, directory):
     tasks = plan(config)
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -337,15 +396,28 @@ def generate(config, directory):
         raw = directory / f"raw-{task.index:04d}.mp4"
         begin = time.perf_counter()
         response = clients[group].generate(request, raw, cancelled)
-        observed = probe_media(raw)
+        observed = probe_media(raw, require_stream_durations=True)
         if [observed["width"], observed["height"]] != config.get(
             "expected_canvas", [1344, 768]
         ):
             raise ValueError("Conditioning changed the requested output canvas")
         if observed["fps"] != 24 or observed["frames"] != task.sampled_frames:
             raise ValueError("Server output violates requested native frame geometry")
-        committed = directory / f"committed-{task.index:04d}.mkv"
-        trim_chunk(raw, task, committed, timeout)
+        if (
+            observed["audio_sample_rate"] != AUDIO_SAMPLE_RATE
+            or observed["audio_channels"] != 2
+        ):
+            raise ValueError(
+                "Chunk audio must be native 32 kHz stereo; resampling is prohibited"
+            )
+        if observed["audio_duration_s"] + 1 / AUDIO_SAMPLE_RATE < (
+            audio_boundary(task.stop) - audio_boundary(task.start)
+        ) / AUDIO_SAMPLE_RATE:
+            raise ValueError("Chunk audio does not cover the committed interval")
+        committed = None
+        if not config.get("stitch_raw", False):
+            committed = directory / f"committed-{task.index:04d}.mkv"
+            trim_chunk(raw, task, committed, timeout)
         record = dict(
             window=asdict(task),
             devices=list(group),
@@ -353,7 +425,17 @@ def generate(config, directory):
             media=observed,
             elapsed_s=time.perf_counter() - begin,
             raw=str(raw),
-            committed=str(committed),
+            committed=str(committed) if committed is not None else None,
+            committed_frames=[task.commit_start, task.stop],
+            committed_time_s=[task.commit_start / 24, task.stop / 24],
+            committed_audio_samples=[
+                audio_boundary(task.commit_start),
+                audio_boundary(task.stop),
+            ],
+            source_audio_samples=[
+                audio_boundary(task.commit_start) - audio_boundary(task.start),
+                audio_boundary(task.stop) - audio_boundary(task.start),
+            ],
             seed=request["seed"],
         )
         save(directory / f"chunk-{task.index:04d}.json", record)
@@ -365,9 +447,12 @@ def generate(config, directory):
         adapter,
         budget=DEVICE_BUDGET_BY_MODE[config["mode"]],
     )
-    output = concatenate(
-        [Path(record["committed"]) for record in records], directory, timeout
-    )
+    if config.get("stitch_raw", False):
+        output = concatenate_raw(records, tasks, directory, timeout)
+    else:
+        output = concatenate(
+            [Path(record["committed"]) for record in records], directory, timeout
+        )
     observed = probe_media(output)
     if observed["frames"] != tasks[-1].stop or observed["fps"] != 24:
         raise ValueError("Muxed output lost or duplicated committed frames")
@@ -386,6 +471,8 @@ def generate(config, directory):
         client_e2e_s=elapsed,
         rtf=elapsed / observed["duration_s"],
         media=observed,
+        stitch_raw=config.get("stitch_raw", False),
+        target_audio_samples=audio_boundary(tasks[-1].stop),
         requested_steps_per_chunk=4,
         executed_nfe="unverified",
         chunks=records,
