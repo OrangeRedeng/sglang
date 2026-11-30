@@ -64,3 +64,29 @@ native/replicated models; actual Laser/SP8 dispatch; full real HTTP warmup;
 all-rank counters/quant receipts; finite outputs; ffprobe AV geometry/audio at
 32kHz; seams and audio/A-V alignment; multi-seed human quality review; actual peak
 HBM (post-request npu-smi is a snapshot only). No <=15s or quality claim is made.
+
+## R3 hierarchical lane
+
+H22/H23/H32, optional H24/H42 use pure BF16 SP8 with full clean AV guides
+replicated as conditioning in every inner window. Guide masks stay false,
+absolute native RoPE IDs and global noise slices are preserved, and only target
+predictions enter the fusion. The existing denoise loop performs four updates
+per chunk; there is one final native AV decode. The pinned native representation
+has separate reference/target rows at the overlap; both roles are retained.
+Synthetic W1 parity and guided W2/3/4, immutable-guide and cumulative 107/603
+coverage checks pass; real model guide interpretation/quality remains untested.
+C06, guide sweeps, hybrid INT8 and 30s stretch remain blocked/deferred.
+
+```bash
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H22 --context /absolute/r3-context.json --output /absolute/results/H22 --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H23 --context /absolute/r3-context.json --output /absolute/results/H23 --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py H32 --context /absolute/r3-context.json --output /absolute/results/H32 --describe
+```
+
+Before any later `--run`, context also needs `memory_preflight`: exact
+`source_sha`, `manifest_sha256`, `case`, `devices` and `required_free_bytes`
+(eight positive integer budgets in mask order, including resident weights,
+components and scratch). The adapter compares every budget to live free HBM.
+Obtain validated budgets in the separately authorized device preflight; missing
+or mismatched budgets refuse launch. R4 additionally needs its detailed measured
+replica `memory_receipt`. `--describe` never probes hardware.
