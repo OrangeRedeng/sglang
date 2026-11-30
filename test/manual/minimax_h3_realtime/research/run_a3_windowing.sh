@@ -199,6 +199,7 @@ if [[ "$attention" == ascend_sparse_attn && ! -v H3_ATTENTION_CONFIG ]]; then
 fi
 output="${2:-/home/swx1199799/h3-a3}-$case_id-$(TZ=Europe/Moscow date +%H%M%S-%Y%m%d)"
 source_root=$(git rev-parse --show-toplevel)
+output=${H3_OUTPUT_EXACT:-$output}
 output=$(realpath -m "$output")
 if [[ "$output" == "$source_root" || "$output" == "$source_root/"* ]]; then
     echo "Research artifacts must be outside the source checkout." >&2; exit 2
@@ -261,13 +262,13 @@ export SGLANG_H3_SEAM_POLICY="${H3_SEAM_POLICY:-fixed}"
 export SGLANG_H3_WINDOW_COUNT="${SGLANG_H3_WINDOW_COUNT:-2}"
 case "$SGLANG_H3_WINDOW_COUNT" in
     2) ;;
-    3)
+    3|4|5|6|8)
         if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local ||
               ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted)$ ]]; then
-            echo "Three windows require W2–W4 and fixed/shifted seams." >&2; exit 2
+            echo "Multiple windows require W2–W4 and fixed/shifted seams." >&2; exit 2
         fi
         ;;
-    *) echo "SGLANG_H3_WINDOW_COUNT must be 2 or 3." >&2; exit 2 ;;
+    *) echo "SGLANG_H3_WINDOW_COUNT must be 2, 3, 4, 5, 6 or 8." >&2; exit 2 ;;
 esac
 case ${SGLANG_H3_WINDOW_WORKSPACE:-0} in
     0) ;;

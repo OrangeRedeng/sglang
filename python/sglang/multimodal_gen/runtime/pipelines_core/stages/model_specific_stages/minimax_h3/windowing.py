@@ -42,9 +42,9 @@ def prepare_windows(
     frame_rows = packed["img_pos"].numel() // frames
     audio_pos = packed["audio_pos"].reshape(-1, audio_t)
     positions = packed["img_position_ids"]
-    if window_count not in (2, 3):
-        raise ValueError("H3 supports two or three temporal windows")
-    if window_count == 3 and (full_window or anchors or cosine):
+    if window_count not in (2, 3, 4, 5, 6, 8):
+        raise ValueError("H3 supports 2, 3, 4, 5, 6 or 8 temporal windows")
+    if window_count >= 3 and (full_window or anchors or cosine):
         raise ValueError("Three H3 windows require plain fixed/shifted local plans")
     if full_window:
         ranges = ((0, frames, 0, audio_t),)
@@ -74,7 +74,7 @@ def prepare_windows(
         video_ramp = _ramp(overlap_frames, device, cosine).repeat_interleave(frame_rows)
         audio_ramp = _ramp(audio_stop - audio_start, device, cosine)
     else:
-        video_ranges = three_window_ranges(frames, overlap, offset)
+        video_ranges = n_window_ranges(frames, overlap, window_count, offset)
         video_times = positions[packed["img_pos"][::frame_rows], 0]
         audio_times = positions[audio_pos[0], 0]
         ranges = tuple(
@@ -205,10 +205,29 @@ def three_window_ranges(frames, overlap, offset=0):
     return ((0, stops[0]), (starts[0], stops[1]), (starts[1], frames))
 
 
+def n_window_ranges(frames, overlap, count, offset=0):
+    """Balanced cores with nominal-window overlap and disjoint seams."""
+    if count == 3:
+        return three_window_ranges(frames, overlap, offset)
+    if count not in (4, 5, 6, 8) or frames < 2 * count:
+        raise ValueError("Unsupported H3 window count or empty latent cores")
+    if not math.isfinite(overlap) or not 0 < overlap <= 0.5:
+        raise ValueError("H3 overlap must be in (0, 0.5]")
+    shared = max(1, round(frames / count * overlap))
+    starts = tuple(
+        round(i * frames / count) + offset - shared // 2 for i in range(1, count)
+    )
+    stops = tuple(start + shared for start in starts)
+    edges = (0, *[edge for pair in zip(starts, stops) for edge in pair], frames)
+    if any(left >= right for left, right in zip(edges, edges[1:])):
+        raise ValueError("Empty exclusive region or triple overlap")
+    return tuple(zip((0, *starts), (*stops, frames)))
+
+
 def boundary_offsets(frames, overlap, window_count=2):
-    if window_count == 3:
-        ranges = three_window_ranges(frames, overlap)
-        radius = min(max(1, frames // 20), ranges[1][0] - 1, frames - ranges[1][1] - 1)
+    if window_count >= 3:
+        ranges = n_window_ranges(frames, overlap, window_count)
+        radius = min(max(1, frames // 20), ranges[1][0] - 1, frames - ranges[-2][1] - 1)
         return (0, radius, -radius) if radius > 0 else (0,)
     shared = min(frames - 2, max(1, round(frames * overlap)))
     left = (frames - shared) // 2
@@ -272,7 +291,7 @@ class WindowPredictions:
         self.video_ramp = video_ramp
         self.audio_ramp = audio_ramp
         self.workspace = (
-            WindowWorkspace() if reuse_workspace and len(windows) in (2, 3) else None
+            WindowWorkspace() if reuse_workspace and len(windows) >= 2 else None
         )
 
     def predict(
@@ -310,7 +329,7 @@ class WindowPredictions:
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):
-            if len(outputs) == 3:
+            if len(outputs) >= 3:
                 return self._fuse_three(outputs, video, audio, diagnostics)
             (left_video, left_audio), (right_video, right_audio) = outputs
             if diagnostics is not None:
@@ -355,7 +374,46 @@ class WindowPredictions:
             )
             return video_prediction, audio_prediction.transpose(0, 1).flatten(0, 1)
 
+    def _fuse_normalized(self, outputs, video, audio):
+        channels = self.windows[0].audio.shape[0]
+        result = (
+            self.workspace.outputs(video, audio)
+            if self.workspace is not None
+            else tuple(torch.empty_like(x, dtype=torch.float32) for x in (video, audio))
+        )
+        for modality, out in enumerate(result):
+            out.zero_()
+            denom = torch.zeros(
+                (out.shape[0], 1), device=out.device, dtype=torch.float32
+            )
+            ramps = self.video_ramp if modality == 0 else self.audio_ramp
+            for index, (window, values) in enumerate(zip(self.windows, outputs)):
+                value = values[modality].float()
+                if modality == 0:
+                    ids = torch.arange(
+                        window.video.start, window.video.stop, device=out.device
+                    )
+                    width = 1
+                else:
+                    ids = window.audio.flatten()
+                    width = channels
+                weights = torch.ones(
+                    value.shape[0] // width, device=out.device, dtype=torch.float32
+                )
+                if index:
+                    weights[: ramps[index - 1].numel()] = ramps[index - 1]
+                if index < len(ramps):
+                    weights[-ramps[index].numel() :] = 1 - ramps[index]
+                weights = weights.repeat(width).unsqueeze(1)
+                out.index_add_(0, ids, value * weights)
+                denom.index_add_(0, ids, weights)
+            # Coverage and strict positivity are established by the static plan.
+            out.div_(denom)
+        return result
+
     def _fuse_three(self, outputs, video, audio, diagnostics):
+        if len(outputs) > 3:
+            return self._fuse_normalized(outputs, video, audio)
         channels = self.windows[0].audio.shape[0]
         videos = [v for v, _ in outputs]
         audios = [
