@@ -84,3 +84,17 @@ conditioning on the installed model, per-rank TP/SP behavior, full video/audio
 coverage, one final decode/mux, cancellation cleanup, playability, seams, AV sync,
 quality, peak memory and matched complete-file client E2E. No performance or
 quality claim is established by this static implementation.
+
+Corrective static review against the pinned upstream found no cumulative AV,
+RoPE-offset or guide-mask defect in the canonical three-window path: clean
+coverage is 107 video steps / 603 audio steps, with separate immutable guide
+rows and offsets start*40/24. Upstream's Ref2VA-only checkpoint contract remains
+a limitation: this T2VA/FL2VA adaptation has no verified guide-conditioning or
+quality evidence, despite compatible packed shapes. It remains opt-in.
+
+The benchmark launcher's first HTTP request (`sample-0.mp4`, excluded from
+timing) is a normal generation request, not `batch.is_warmup`, and therefore
+exercises all three continuation windows. The earlier server-internal warmup
+bypasses continuation. Check the first HTTP request's three per-rank receipts
+and 12-update/12-forward total in `server.log`; measured-request aggregation
+intentionally excludes that warmup request.
