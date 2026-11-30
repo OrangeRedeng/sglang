@@ -64,3 +64,21 @@ native/replicated models; actual Laser/SP8 dispatch; full real HTTP warmup;
 all-rank counters/quant receipts; finite outputs; ffprobe AV geometry/audio at
 32kHz; seams and audio/A-V alignment; multi-seed human quality review; actual peak
 HBM (post-request npu-smi is a snapshot only). No <=15s or quality claim is made.
+
+## R1 geometry/topology and INT8
+
+51 CPU geometry/mask/receipt checks passed. The inherited W8A8 host suite had
+18 passes and one failure because its tuple-consumer mock does not supply
+`torch_npu` after the pinned NZ receipt change. No NPU dependency was installed.
+Actual INT8 NZ dispatch and quality remain device gates. Q02/Q03 require an
+eligible best_w ledger row and exact eight-rank Q0 maps; unresolved cases refuse
+launch. Q3 generates all four middle-block projections, protecting all other
+linears. C06, WP, and hierarchical modes are unavailable on this branch.
+
+Before any later `--run`, context also needs `memory_preflight`: exact
+`source_sha`, `manifest_sha256`, `case`, `devices` and `required_free_bytes`
+(eight positive integer budgets in mask order, including resident weights,
+components and scratch). The adapter compares every budget to live free HBM.
+Obtain validated budgets in the separately authorized device preflight; missing
+or mismatched budgets refuse launch. R4 additionally needs its detailed measured
+replica `memory_receipt`. `--describe` never probes hardware.
