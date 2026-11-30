@@ -1128,7 +1128,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             window_policy = "G" * prefix + "L" * (num_steps - prefix)
                         if (
                             len(window_policy) != num_steps
-                            or set(window_policy) - {"G", "L"}
+                            or set(window_policy) - {"G", "L", "P", "R"}
                             or "L" not in window_policy
                         ):
                             raise ValueError(
@@ -1141,13 +1141,14 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         "adaptive",
                         "context",
                         "cosine",
+                        "halo",
                     ):
                         raise ValueError("Invalid H3 seam policy")
                     if seam_policy != "fixed" and mode != "global-local":
                         raise ValueError(
                             "H3 seam policies require global-local windowing"
                         )
-                    if window_count >= 3 and seam_policy not in ("fixed", "shifted"):
+                    if window_count >= 3 and seam_policy not in ("fixed", "shifted", "cosine", "halo"):
                         raise ValueError(
                             "Multiple H3 windows support only fixed/shifted seams"
                         )
@@ -1158,7 +1159,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         else (0,)
                     )
                     plans = {}
-                    for offset in offsets:
+                    if set(window_policy) & {"P", "R"} and (window_count != 4 or seam_policy not in ("fixed", "shifted")):
+                        raise ValueError("P/R policies require fixed/shifted W4")
+                    for offset, kind in [(off, kind) for off in offsets for kind in sorted(set(window_policy) - {"G"})]:
                         plan = prepare_windows(
                             packed,
                             tags,
@@ -1175,6 +1178,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
                             window_count=window_count,
+                            grouping=kind,
+                            halo=.15 if seam_policy == "halo" else None,
+                            blend=.05 if seam_policy == "halo" else None,
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1191,7 +1197,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 shared_conditioning=emb,
                             )
                             _precompute_rope_cache(model, window.branch, device=device)
-                        plans[offset] = plan
+                        plans[offset if kind == "L" else (offset, kind)] = plan
                     windows = plans[0]
                     if get_world_rank() == 0:
                         logger.info(
@@ -1240,7 +1246,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             )
                         elif seam_policy == "adaptive":
                             reason = "initial_center" if not step else "single_bucket"
-                        plan = plans[offset]
+                        kind = window_policy[step]
+                        plan = plans[offset if kind == "L" else (offset, kind)]
                         report = (
                             {}
                             if batch.profile

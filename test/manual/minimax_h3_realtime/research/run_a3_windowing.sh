@@ -248,7 +248,7 @@ if [[ ${SGLANG_H3_NPU_FUSED_MODULATION:-0} == 1 && ( "$case_id" == HIST-ON || -v
     echo "Fused modulation requires Cache-DiT off and the dense FFN path." >&2; exit 2
 fi
 if [[ -v H3_WINDOW_POLICY ]]; then
-    if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local || ! "$H3_WINDOW_POLICY" =~ ^[GL]+$ ||
+    if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local || ! "$H3_WINDOW_POLICY" =~ ^[GLPR]+$ ||
         ${#H3_WINDOW_POLICY} != "$steps" || "$H3_WINDOW_POLICY" != *L* ]]; then
         echo "H3_WINDOW_POLICY requires W2–W4 and one G/L per step with at least one L." >&2
         exit 2
@@ -264,7 +264,7 @@ case "$SGLANG_H3_WINDOW_COUNT" in
     2) ;;
     3|4|5|6|8)
         if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local ||
-              ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted)$ ]]; then
+              ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted|cosine|halo)$ ]]; then
             echo "Multiple windows require W2–W4 and fixed/shifted seams." >&2; exit 2
         fi
         ;;
@@ -654,7 +654,7 @@ if mode in ("local", "repack"):
 elif mode == "global-local":
     policy = os.getenv("SGLANG_H3_WINDOW_POLICY", "G" * global_steps + "L" * (steps - global_steps))
 window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
-evaluations = steps + ((window_count - 1) * policy.count("L") if mode in ("local", "global-local") else 0)
+evaluations = sum({"G": 1, "L": window_count, "P": 2, "R": 3}[kind] for kind in policy) if mode in ("local", "global-local") else steps
 updates_expected = steps
 continuation_chunks = 0
 if os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1":

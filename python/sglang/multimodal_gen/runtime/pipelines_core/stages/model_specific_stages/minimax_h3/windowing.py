@@ -19,6 +19,10 @@ class Window:
     branch: MiniMaxH3DenoiseBranch
     timesteps: list
     context: torch.Tensor | None = None
+    input_video: slice | None = None
+    input_audio: torch.Tensor | None = None
+    crop_video: slice | None = None
+    crop_audio: slice | None = None
 
 
 def prepare_windows(
@@ -37,6 +41,9 @@ def prepare_windows(
     anchors=False,
     reuse_workspace=False,
     window_count=2,
+    grouping="L",
+    halo=None,
+    blend=None,
 ):
     frames, height, width = latent_shape
     frame_rows = packed["img_pos"].numel() // frames
@@ -44,7 +51,7 @@ def prepare_windows(
     positions = packed["img_position_ids"]
     if window_count not in (2, 3, 4, 5, 6, 8):
         raise ValueError("H3 supports 2, 3, 4, 5, 6 or 8 temporal windows")
-    if window_count >= 3 and (full_window or anchors or cosine):
+    if window_count >= 3 and (full_window or anchors):
         raise ValueError("Three H3 windows require plain fixed/shifted local plans")
     if full_window:
         ranges = ((0, frames, 0, audio_t),)
@@ -75,6 +82,12 @@ def prepare_windows(
         audio_ramp = _ramp(audio_stop - audio_start, device, cosine)
     else:
         video_ranges = n_window_ranges(frames, overlap, window_count, offset)
+        if grouping != "L":
+            video_ranges = grouped_ranges(video_ranges, grouping)
+        if halo is not None or blend is not None:
+            if window_count != 4 or grouping != "L" or halo is None or blend is None:
+                raise ValueError("Independent halo/blend requires plain W4")
+            video_ranges = halo_ranges(frames, window_count, halo, offset)
         video_times = positions[packed["img_pos"][::frame_rows], 0]
         audio_times = positions[audio_pos[0], 0]
         ranges = tuple(
@@ -104,11 +117,12 @@ def prepare_windows(
                 "H3 windows need positive exclusive audio regions and disjoint seams"
             )
         video_ramp = tuple(
-            _ramp(left[1] - right[0], device).repeat_interleave(frame_rows)
+            _ramp(left[1] - right[0], device, cosine).repeat_interleave(frame_rows)
             for left, right in zip(ranges, ranges[1:])
         )
         audio_ramp = tuple(
-            _ramp(left[3] - right[2], device) for left, right in zip(ranges, ranges[1:])
+            _ramp(left[3] - right[2], device, cosine)
+            for left, right in zip(ranges, ranges[1:])
         )
 
     windows = []
@@ -178,6 +192,49 @@ def prepare_windows(
             )
         )
 
+    if halo is not None:
+        merge_ranges = halo_ranges(frames, window_count, blend, offset)
+        if not 0 < blend <= halo <= 0.5:
+            raise ValueError(
+                "Require 0 < blend <= halo <= .5 in core-length units per side"
+            )
+        merged = []
+        for window, (start, stop), (context_start, context_stop, a0, a1) in zip(
+            windows, merge_ranges, ranges
+        ):
+            left = (
+                0
+                if start == 0
+                else int(torch.searchsorted(audio_times, video_times[start]))
+            )
+            right = (
+                audio_t
+                if stop == frames
+                else int(torch.searchsorted(audio_times, video_times[stop]))
+            )
+            window.input_video, window.input_audio = window.video, window.audio
+            window.crop_video = slice(
+                (start - context_start) * frame_rows,
+                (stop - context_start) * frame_rows,
+            )
+            window.crop_audio = slice(left - a0, right - a0)
+            window.video = slice(start * frame_rows, stop * frame_rows)
+            window.audio = (
+                torch.arange(audio_pos.numel())
+                .reshape_as(audio_pos)[:, left:right]
+                .to(device)
+                .contiguous()
+            )
+            merged.append((start, stop, left, right))
+        video_ramp = tuple(
+            _ramp(left[1] - right[0], device, cosine).repeat_interleave(frame_rows)
+            for left, right in zip(merged, merged[1:])
+        )
+        audio_ramp = tuple(
+            _ramp(left[3] - right[2], device, cosine)
+            for left, right in zip(merged, merged[1:])
+        )
+
     return WindowPredictions(
         tuple(windows),
         video_ramp,
@@ -229,6 +286,41 @@ def n_window_ranges(frames, overlap, count, offset=0):
     if any(left >= right for left, right in zip(edges, edges[1:])):
         raise ValueError("Empty exclusive region or triple overlap")
     return tuple(zip((0, *starts), (*stops, frames)))
+
+
+def grouped_ranges(ranges, policy):
+    if len(ranges) != 4 or policy not in ("P", "R"):
+        raise ValueError("P/R grouping requires four base windows")
+    groups = ((0, 1), (2, 3)) if policy == "P" else ((0,), (1, 2), (3,))
+    return tuple((ranges[group[0]][0], ranges[group[-1]][1]) for group in groups)
+
+
+def halo_ranges(frames, count, fraction, offset=0):
+    if not math.isfinite(fraction) or not 0 < fraction <= 0.5:
+        raise ValueError("Invalid per-side halo/blend fraction")
+    halo = max(1, round(frames / count * fraction))
+    boundaries = (
+        [0] + [round(i * frames / count) + offset for i in range(1, count)] + [frames]
+    )
+    ranges = tuple(
+        (
+            max(0, start - halo) if i else 0,
+            min(frames, stop + halo) if i < count - 1 else frames,
+        )
+        for i, (start, stop) in enumerate(zip(boundaries, boundaries[1:]))
+    )
+    edges = (
+        [0]
+        + [
+            edge
+            for left, right in zip(ranges, ranges[1:])
+            for edge in (right[0], left[1])
+        ]
+        + [frames]
+    )
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        raise ValueError("Halo creates empty exclusive regions or triple overlaps")
+    return ranges
 
 
 def boundary_offsets(frames, overlap, window_count=2):
@@ -317,14 +409,25 @@ class WindowPredictions:
         for index, window in enumerate(self.windows):
             tag = f"h3_window_s{step}_w{index}"
             with maybe_record_function(f"{tag}_prepare", enabled=profile):
-                video_rows = video[window.video]
+                video_rows = video[
+                    window.input_video
+                    if window.input_video is not None
+                    else window.video
+                ]
                 if window.context is not None:
                     video_rows = torch.cat(
                         (video_rows, video.index_select(0, window.context))
                     )
                 kwargs = window.branch.forward_kwargs(
                     video_rows=video_rows,
-                    audio_rows=audio.index_select(0, window.audio.flatten()),
+                    audio_rows=audio.index_select(
+                        0,
+                        (
+                            window.input_audio
+                            if window.input_audio is not None
+                            else window.audio
+                        ).flatten(),
+                    ),
                     step_timesteps=window.timesteps[step],
                     adaln_slot=slot,
                 )
@@ -332,11 +435,16 @@ class WindowPredictions:
                 v, a = forward(model, kwargs, step)
                 if window.context is not None:
                     v = v[: window.video.stop - window.video.start]
+                if window.crop_video is not None:
+                    v = v[window.crop_video]
+                    a = a.reshape(window.input_audio.shape[0], -1, a.shape[-1])[
+                        :, window.crop_audio
+                    ].reshape(-1, a.shape[-1])
                 outputs.append((v, a))
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):
-            if len(outputs) >= 3:
+            if isinstance(self.video_ramp, tuple):
                 return self._fuse_three(outputs, video, audio, diagnostics)
             (left_video, left_audio), (right_video, right_audio) = outputs
             if diagnostics is not None:
@@ -419,7 +527,7 @@ class WindowPredictions:
         return result
 
     def _fuse_three(self, outputs, video, audio, diagnostics):
-        if len(outputs) > 3:
+        if len(outputs) != 3:
             return self._fuse_normalized(outputs, video, audio)
         channels = self.windows[0].audio.shape[0]
         videos = [v for v, _ in outputs]

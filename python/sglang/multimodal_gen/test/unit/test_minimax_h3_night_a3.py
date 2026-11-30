@@ -73,3 +73,53 @@ def test_eight_device_mask_rejected_before_source_or_manifest():
     for devices in [list(range(7)), list(range(9)), [0] * 8, ["0"] * 8]:
         with pytest.raises(ValueError, match="eight"):
             module.resolve("B01", dict(devices=devices), "/tmp/unused")
+
+
+@pytest.mark.parametrize("kind,count", [("L", 4), ("P", 2), ("R", 3)])
+@pytest.mark.parametrize("seam", ["linear", "cosine", "halo"])
+def test_seam_and_grouped_same_state(kind, count, seam):
+    if seam == "halo" and kind != "L":
+        return
+    packed = minimax_h3_packed_sequence(
+        text_len=3,
+        latent_t=107,
+        latent_h=4,
+        latent_w=4,
+        audio_t=603,
+        include_keyframe_cond=False,
+    )
+    plan = prepare_windows(
+        packed,
+        packed["token_tags"],
+        torch.zeros(3, 8),
+        latent_shape=(107, 4, 4),
+        audio_t=603,
+        sigmas={name: [1.0, 0.7, 0.4, 0.15, 0.0] for name in ("video", "audio")},
+        overlap=0.08,
+        device=torch.device("cpu"),
+        window_count=4,
+        grouping=kind,
+        cosine=seam == "cosine",
+        halo=0.15 if seam == "halo" else None,
+        blend=0.05 if seam == "halo" else None,
+    )
+    video, audio = torch.randn(428, 96), torch.randn(1206, 32)
+    seen = []
+
+    def forward(_model, kwargs, step):
+        seen.append(step)
+        return (
+            kwargs["x"][0, kwargs["img_pos_info"]["position_ids"]].clone(),
+            kwargs["audio_x"][0, kwargs["audio_pos_info"]["position_ids"]].clone(),
+        )
+
+    for step in range(4):
+        v, a = plan.predict(forward, None, video, audio, step, None)
+        torch.testing.assert_close(v, video)
+        torch.testing.assert_close(a, audio)
+    assert len(seen) == 4 * count
+
+
+def test_group_policy_accounting():
+    for policy, expected in [("PLLL", 14), ("PRLL", 13), ("PLRL", 13)]:
+        assert sum({"P": 2, "R": 3, "L": 4}[kind] for kind in policy) == expected
