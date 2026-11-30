@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -16,11 +17,14 @@ from sglang.multimodal_gen.runtime.layers.quantization.configs.base_config impor
 from sglang.multimodal_gen.runtime.models.parameter import ModelWeightParameter
 from sglang.multimodal_gen.runtime.platforms import current_platform
 from sglang.multimodal_gen.runtime.utils.weight_attrs import set_weight_attrs
+from sglang.srt.environ import envs
 from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
     NPUW8A8Int8DynamicLinearMethod,
 )
-from sglang.srt.hardware_backend.npu.utils import NPUACLFormat
+from sglang.srt.hardware_backend.npu.utils import NPUACLFormat, is_ascend_950
 from sglang.srt.layers.quantization.utils import _module_path_match, is_layer_skipped
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -146,6 +150,8 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
         self.quant_config = quant_config
         self.kernel = NPUW8A8Int8DynamicLinearMethod(online_weights=True)
         self.swiglu_quant_calls = 0
+        self.quant_matmul_calls = 0
+        self.consumer_weight_format = None
 
     def quantize_swiglu(self, layer: torch.nn.Module, x: torch.Tensor):
         if (
@@ -224,7 +230,23 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
                 "w8a8_int diffusion quantization requires FP16 or BF16 "
                 f"weights, got {weight.dtype}"
             )
+        import torch_npu
+
+        nz_requested = not envs.SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT.get()
+        if nz_requested and not is_ascend_950():
+            # The kernel casts the final INT8 [K, N] shard after replacement;
+            # TorchNPU otherwise silently allocates ND for internal formats.
+            torch_npu.npu.config.allow_internal_format = True
         self.kernel.process_weights_after_loading(layer)
+        actual_format = torch_npu.get_npu_format(layer.weight)
+        if nz_requested and actual_format != int(NPUACLFormat.ACL_FORMAT_FRACTAL_NZ):
+            logger.warning(
+                "W8A8 NZ fallback layer=%s shape=%s dtype=%s actual_format=%s",
+                getattr(layer, "prefix", ""),
+                tuple(layer.weight.shape),
+                layer.weight.dtype,
+                actual_format,
+            )
         set_weight_attrs(layer.weight, {"input_dim": 1, "output_dim": 0})
         layer._w8a8_weight_processed = True
 
@@ -256,7 +278,7 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
                 raise ValueError(
                     "Prequantized W8A8 requires 2D INT8 rows and FP32 per-token scales for BF16 output"
                 )
-            return self.kernel.apply(layer, x, bias)
+            return self._apply_kernel(layer, x, bias)
         input_shape = x.shape
         output_dtype = x.dtype
         if output_dtype not in (torch.float16, torch.bfloat16):
@@ -265,5 +287,17 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
                 f"activations, got {output_dtype}"
             )
         x = x.reshape(-1, x.shape[-1])
-        output = self.kernel.apply(layer, x, bias)
+        output = self._apply_kernel(layer, x, bias)
         return output.reshape(*input_shape[:-1], output.shape[-1])
+
+    def _apply_kernel(self, layer, x, bias):
+        if torch.compiler.is_compiling():
+            return self.kernel.apply(layer, x, bias)
+        if self.consumer_weight_format is None:
+            import torch_npu
+
+            # Sample the consumer's tensor once, without a device sync or cast.
+            self.consumer_weight_format = torch_npu.get_npu_format(layer.weight)
+        output = self.kernel.apply(layer, x, bias)
+        self.quant_matmul_calls += 1
+        return output

@@ -993,6 +993,16 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             num_steps = len(sigmas_video) - 1
             evaluations = 0
             updates = 0
+            consumer_counts = {}
+            if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                for layer in model.modules():
+                    method = getattr(layer, "quant_method", None)
+                    if hasattr(method, "quant_matmul_calls"):
+                        method.consumer_weight_format = None
+                        consumer_counts[layer.prefix] = (
+                            method,
+                            method.quant_matmul_calls,
+                        )
             producer_counts = {}
             if os.getenv("SGLANG_H3_NPU_SWIGLU_QUANT") == "1":
                 for layer in model.modules():
@@ -1445,6 +1455,21 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     renoise_generator=renoise_generator,
                 )
                 if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                    if consumer_counts:
+                        logger.info(
+                            "H3 W8A8 consumer request=%s rank=%d operator=npu_quant_matmul receipts=%s",
+                            batch.request_id,
+                            get_world_rank(),
+                            {
+                                prefix: {
+                                    "dispatches": method.quant_matmul_calls - before,
+                                    "weight_format": method.consumer_weight_format,
+                                }
+                                for prefix, (method, before) in consumer_counts.items()
+                            },
+                            main_process_only=False,
+                            local_main_process_only=False,
+                        )
                     if producer_counts:
                         logger.info(
                             "H3 W8A8 producer request=%s rank=%d operator=npu_dequant_swiglu_quant dispatches=%s",
