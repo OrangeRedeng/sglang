@@ -19,8 +19,8 @@ def validate(receipt, source, checkpoint, devices, tp, sp, wp):
         or recipe["precision"] != "BF16"
         or receipt.get("basis") != "observed_full_request"
         or receipt.get("contract_sha256") != digest(recipe)
-        or {row["rank"] for row in receipt["ranks"]} != set(range(8))
-        or len(receipt["ranks"]) != 8
+        or {row["rank"] for row in receipt["ranks"]} != set(range(len(devices)))
+        or len(receipt["ranks"]) != len(devices)
     ):
         raise ValueError(
             "Memory receipt source/topology/precision/measurement mismatch"
@@ -30,8 +30,8 @@ def validate(receipt, source, checkpoint, devices, tp, sp, wp):
     budgets = review.get("required_free_bytes", [])
     if (
         not review.get("reviewer")
-        or len(budgets) != 8
-        or len(observed) != 8
+        or len(budgets) != len(devices)
+        or len(observed) != len(devices)
         or any(type(x) is not int or x <= 0 for x in observed + budgets)
         or any(a > b for a, b in zip(observed, budgets))
     ):

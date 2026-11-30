@@ -11,7 +11,7 @@ import statistics
 from night_a3_contract import digest
 
 
-def read_rank_receipts(root, kind, requests):
+def read_rank_receipts(root, kind, requests, ranks):
     rows = {}
     for path in root.glob(f"{kind}-*-rank-*.json"):
         row = json.loads(path.read_text())
@@ -20,13 +20,14 @@ def read_rank_receipts(root, kind, requests):
             if key in rows:
                 raise ValueError("Duplicate all-rank receipt")
             rows[key] = row
-    if set(rows) != {(request, rank) for request in requests for rank in range(8)}:
+    if set(rows) != {(request, rank) for request in requests for rank in range(ranks)}:
         raise ValueError(f"Missing all-rank {kind} receipts")
     return rows
 
 
 def finalize(result, root, prelaunch):
     root = Path(root)
+    ranks = len(result["contract"]["devices"])
     samples = [
         json.loads(line) for line in (root / "samples.jsonl").read_text().splitlines()
     ]
@@ -73,8 +74,8 @@ def finalize(result, root, prelaunch):
     chunks = int(result["resolved"]["chunks"])
     wp = int(result["resolved"]["wp"])
     for request in requests:
-        for rank in range(8):
-            owner = rank // (8 // wp)
+        for rank in range(ranks):
+            owner = rank // (ranks // wp)
             physical = chunks * sum(
                 len(range(owner, {"L": count, "P": 2, "R": 3}[kind], wp))
                 for kind in result["resolved"]["policy"]
@@ -83,7 +84,7 @@ def finalize(result, root, prelaunch):
                 raise ValueError(
                     "Missing/incorrect all-rank warmup or measured scheduler/forward receipt"
                 )
-    rows = read_rank_receipts(root, "geometry", requests)
+    rows = read_rank_receipts(root, "geometry", requests, ranks)
     geometries = [row["geometry"] for row in rows.values()]
     if not geometries or any(row != geometries[0] for row in geometries):
         raise ValueError("Warmup/measured or rank geometry disagrees")
@@ -104,13 +105,13 @@ def finalize(result, root, prelaunch):
         value = json.loads(path.read_text())
         if value["request_id"] in requests:
             tile_rows.setdefault(value["rank"], []).append(value["local_tiles"])
-    if set(tile_rows) == set(range(8)):
+    if set(tile_rows) == set(range(ranks)):
         # One receipt per rank is the minimum across all temporal decode invocations.
-        counts = [min(tile_rows[rank]) for rank in range(8)]
+        counts = [min(tile_rows[rank]) for rank in range(ranks)]
         tile = dict(
             contract=result["contract"],
             basis="all_rank_runtime_ownership",
-            ranks=list(range(8)),
+            ranks=list(range(ranks)),
             local_tile_counts=counts,
             active_local_tile_counts=[x for x in counts if x > 0],
         )
@@ -120,12 +121,12 @@ def finalize(result, root, prelaunch):
     if quant in ("Q2", "Q3"):
         import night_a3_receipts
 
-        actual_nz = night_a3_receipts.validate(root)["actual_nz"]
+        actual_nz = night_a3_receipts.validate(root, ranks)["actual_nz"]
     diagnostic = result["memory_probe"] or quant == "Q0"
     if result["memory_probe"]:
-        memory = read_rank_receipts(root, "memory", requests)
+        memory = read_rank_receipts(root, "memory", requests, ranks)
         observed = []
-        for rank in range(8):
+        for rank in range(ranks):
             rank_rows = [row for (request, r), row in memory.items() if r == rank]
             if any(
                 not row["succeeded"]
@@ -150,7 +151,7 @@ def finalize(result, root, prelaunch):
             observed_required_free_bytes=observed,
             ranks=[
                 dict(rank=rank, physical_device=result["contract"]["devices"][rank])
-                for rank in range(8)
+                for rank in range(ranks)
             ],
             measurement_scope="Allocator reserved peak plus 50ms device free samples; observed lower bound, not true device HBM peak; startup excluded",
             budget_review=None,

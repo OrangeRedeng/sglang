@@ -49,6 +49,7 @@ def isolated_environment():
 
 def environment(case, context, output, prompt, features):
     sp = int(case["sp"])
+    ranks = len(context["devices"])
     env = dict(
         H3_NIGHT_A3="1",
         H3_SOURCE_SHA=context["source_sha"],
@@ -60,12 +61,19 @@ def environment(case, context, output, prompt, features):
         H3_REPEATS="1",
         H3_PROFILE="0",
         H3_QUALITY="lossless",
-        H3_NUM_GPUS="8",
+        H3_NUM_GPUS=str(ranks),
         H3_SP_SIZE=str(sp),
         H3_RING_SIZE="1",
-        H3_LASER16="0",
-        H3_ATTENTION_BACKEND="laser_attn",
-        H3_PIN_CPU_MEMORY="true",
+        # 16-device benchmark runs reshape to TP2/Ulysses8 Laser ring1 with the
+        # launcher's own H3_LASER16 control; H3_ATTENTION_BACKEND stays unset
+        # because the launcher only accepts the fa/sparse H08 override.
+        H3_LASER16="1" if ranks == 16 else "0",
+        # Measured on this host: pinned-host allocation for 16 concurrent ranks
+        # exceeds the NPU driver's practical pinned pool (aclrtMallocHost
+        # ERR00100/207001 in the first 16-rank probe; 16x24 GiB pinned probes
+        # pass, ~768 GiB concurrent demand fails). The engine's designed
+        # pageable fallback keeps all 16-rank cases matched with each other.
+        H3_PIN_CPU_MEMORY="true" if ranks == 8 else "false",
         H3_TILE_BATCH="2",
         H3_ADALN_ONLINE="false",
         SGLANG_H3_NPU_ADALN_MEMO="0",
@@ -113,13 +121,27 @@ def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=N
         row["id"]: row for row in csv.DictReader((HERE / "night_a3_matrix.csv").open())
     }
     case = cases[case_id].copy()
+    override = context.get("topology", {}).get(case_id)
+    require(
+        override is None
+        or (
+            isinstance(override, dict)
+            and override
+            and set(override) <= {"tp", "sp", "wp"}
+            and all(type(x) is int and x > 0 for x in override.values())
+        ),
+        "Topology override may only set positive integer tp/sp/wp",
+    )
+    if override:
+        case.update(override)
     devices = context["devices"]
+    ranks = len(devices)
     require(
         isinstance(devices, list)
-        and len(devices) == 8
+        and ranks in (8, 16)
         and all(type(x) is int and x >= 0 for x in devices)
-        and len(set(devices)) == 8,
-        "Assign exactly eight distinct physical device IDs",
+        and len(set(devices)) == ranks,
+        "Assign exactly eight or sixteen distinct physical device IDs",
     )
     require(
         context["soc"].startswith("Ascend910_93"),
@@ -176,8 +198,8 @@ def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=N
         "Prompt hash mismatch",
     )
     require(
-        int(case["tp"]) * int(case["sp"]) * int(case["wp"]) == 8,
-        "TP x SP x WP must equal eight",
+        int(case["tp"]) * int(case["sp"]) * int(case["wp"]) == ranks,
+        "TP x SP x WP must equal the assigned device count",
     )
     ledger = identity.latest_records(ledger)
     winner = None
@@ -237,9 +259,9 @@ def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=N
         expected_geometry = winner["geometry"]
         references = [load(path) for path in context["q0_maps"]]
         require(
-            len(references) == 8
-            and {row["rank"] for row in references} == set(range(8)),
-            "Require all eight Q0 rank maps",
+            len(references) == ranks
+            and {row["rank"] for row in references} == set(range(ranks)),
+            f"Require all {ranks} Q0 rank maps",
         )
         placement = f"{env['ASCEND_RT_VISIBLE_DEVICES']}:TP{case['tp']}:SP{case['sp']}:Ulysses{case['sp']}:Ring1:laser_attn:pin=true:pad={env['SGLANG_H3_LASER_SP8_PAD_HEADS']}"
         selections = []
@@ -299,7 +321,7 @@ def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=N
         require(
             receipt.get("contract") == base_recipe
             and receipt.get("basis") == "all_rank_runtime_ownership"
-            and len(receipt.get("ranks", [])) == 8
+            and len(receipt.get("ranks", [])) == ranks
             and bool(counts)
             and min(counts) >= int(env["H3_TILE_BATCH"]),
             "TileBatch requires matched effective local tile counts on every active decode rank",

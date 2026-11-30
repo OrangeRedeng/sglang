@@ -1,0 +1,15 @@
+{
+  "basis": "user-supplied archive; user authorized source port instead of waiting for Git bundle",
+  "archive_sha256": "9fa515c95fe679a9a171c09c21a77e64ca588b37e2141ce937449f1fdb77791b",
+  "published_base": "60675bec4422f740c1aebc3927cc2c1a12de03ba",
+  "reported_campaign_head": "224262fff56d6ebdf5194dd58e85e46b2c127501",
+  "campaign_ancestry_verified": false,
+  "files": {
+    "night_a3_case.py": "ee2ef579a18e2ce3342ee88adddd2f2632f0452491c275d88470cb5275cfa49b",
+    "night_a3_contract.py": "e41b0a8ab8caee086f591b55ae58b31c1456f28214062e12ba126d77ea9c76da",
+    "night_a3_run.py": "288317682164669527d696b8c438b80cb76c7e2525446ecb2acf9295cc8700e9",
+    "night_a3_results.py": "35855ad2072cd05ebde5ec3f07e026a13ad015121ce21e64e6b45de1ca3b82a7",
+    "night_a3_receipts.py": "97f99e643cd920950219c8580eec865303914196f8f8be79c577b8b4f47edaef",
+    "night_a3_memory.py": "a5e182f6ac3dba6434657c33a2ca3744bb04963f2cc749ad031a61c5a01f082c"
+  }
+}

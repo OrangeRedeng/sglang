@@ -41,7 +41,7 @@ def contract(case, env, source, checkpoint, prompt_hash):
         prompt_sha256=prompt_hash,
         seed=1101,
         precision=case["precision"],
-        backend=env["H3_ATTENTION_BACKEND"],
+        backend=env.get("H3_ATTENTION_BACKEND", "laser_attn"),
         attention_precision="BF16",
         scheduler=dict(
             rungs=[1000, 700, 400, 150],

@@ -41,10 +41,11 @@ def fresh_ports():
 
 
 def device_state(env):
-    code = """import json,torch,torch_npu
-assert torch.npu.device_count()==8
+    ranks = int(env["H3_NUM_GPUS"])
+    code = f"""import json,torch,torch_npu
+assert torch.npu.device_count()=={ranks}
 rows=[]
-for i in range(8):
+for i in range({ranks}):
  assert torch.npu.get_device_name(i).startswith('Ascend910_93')
  free,total=torch.npu.mem_get_info(i)
  rows.append(dict(local_rank=i,free_bytes=free,total_bytes=total))
@@ -86,9 +87,10 @@ def admit(result, context, state):
         raise ValueError("Require reviewed exact-contract memory admission")
     observed = receipt["observed_required_free_bytes"]
     budgets = review["required_free_bytes"]
+    ranks = len(recipe["devices"])
     if (
-        len(budgets) != 8
-        or len(observed) != 8
+        len(budgets) != ranks
+        or len(observed) != ranks
         or any(type(x) is not int or x <= 0 for x in observed + budgets)
         or any(b < a for a, b in zip(observed, budgets))
         or any(row["free_bytes"] <= b for row, b in zip(state, budgets))

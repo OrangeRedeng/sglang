@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 
-def validate(root):
+def validate(root, ranks=8):
     root = Path(root)
     selection = json.loads((root / "quantization-selection.json").read_text())
     if selection["method"] == "bf16":
@@ -39,9 +39,9 @@ def validate(root):
             ):
                 raise ValueError(f"Invalid/duplicate W8A8 NZ dispatch receipt: {key}")
             seen.add(key)
-    if seen != {(request, rank) for request in requests for rank in range(8)}:
+    if seen != {(request, rank) for request in requests for rank in range(ranks)}:
         raise ValueError("Missing all-rank warmup or measured W8A8 consumer receipts")
-    for rank in range(8):
+    for rank in range(ranks):
         receipt = json.loads((root / f"precision-rank-{rank}.json").read_text())
         if receipt["rank"] != rank or receipt["method"] != "w8a8_int":
             raise ValueError("Incorrect rank precision map")
@@ -55,12 +55,13 @@ def validate(root):
             elif row["precision"] not in ("bfloat16", "float32"):
                 raise ValueError(f"Unselected layer changed precision: {rank}/{name}")
     return dict(
-        requests=sorted(requests), ranks=8, selected=sorted(selected), actual_nz=True
+        requests=sorted(requests), ranks=ranks, selected=sorted(selected), actual_nz=True
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
+    parser.add_argument("--ranks", type=int, default=8)
     args = parser.parse_args()
-    print(json.dumps(validate(args.output), indent=2))
+    print(json.dumps(validate(args.output, args.ranks), indent=2))
