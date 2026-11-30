@@ -1,6 +1,6 @@
 # R5 final implementation handoff
 
-Executable source: `0d320e607029577caa50f84fcaa76c6a788591b4`, pushed and remote-verified on
+Executable source: `30a729945ac5ad891ce84122319a6b6d306f2e14`, pushed and remote-verified on
 `research/h3-night-a3-r5` in `OrangeRedeng/sglang`. The final metadata commit adds
 only this handoff, READY.json and host-validation artifacts. Deploy the executable
 SHA, then use FINAL_CAMPAIGN.md for context preparation and launch/resume commands.
@@ -15,8 +15,7 @@ R5_SOURCE_PROVENANCE.json. Existing R1-R4 worktrees and campaign artifacts remai
 ## Final reduced campaign
 
 At most 17 new configuration slots: six W4 BF16 topologies; C4 and C5 native
-continuation; six R5 quality/context cases; protected INT8, TileBatch4 and one
-compatible combination. The manifest enumerates every slot. Screening uses one
+continuation; seven R5 quality/context cases; TileBatch4 and one compatible combination. The manifest enumerates every slot. Screening uses one
 warmup and one measured request. Only the three best distinct promising contracts
 are repeated, each with three measured requests after one warmup. Complete AV is
 preserved. W8 LLLL, C6/C8, larger guide overlaps, new hierarchical combinations,
@@ -62,9 +61,12 @@ new exact contract generates a real bounded memory probe. Observed lower bounds
 plus approved headroom are checked against live free memory; no budgets are
 invented. The user-reported TP2 AdaLN savings do not admit TP1 replicas.
 
-Unsupported optional cases skip safely. Protected INT8 on these new paths lacks
-its matched Q0/NZ/human acceptance chain and is explicitly skipped; the benchmark
-agent must not modify runtime/model code to enable it. TileBatch4 needs real
+Protected INT8 is removed from the final manifest. Its slot becomes the second
+PRLL topology experiment. WP2/WP4 winners are retained separately; PLLR and 2444
+use the better completed PRLL topology. A missing family may substitute 1444
+within its slot after memory admission; it never qualifies as PRLL. Dependent
+cases skip safely without a PRLL winner. No benchmark-agent code changes are
+required. TileBatch4 needs real
 matched local tile ownership. Packed exchange, TileBatch8, bridges and nested
 SP switching do not enter this reduced campaign.
 
@@ -77,7 +79,8 @@ No result is fabricated and no quality gate is auto-accepted.
 
 ## Validation boundary
 
-210 focused CPU tests passed. One socket test skipped in the sandbox passed
+61 focused R5 tests passed after the final selection adjustment. The earlier
+210-test baseline suite passed; one socket test skipped in the sandbox passed
 separately with local-bind permission. Ruff, edited Python AST, bash syntax, five
 embedded Python blocks, exact launcher topology checks, 48-row static matrix
 accounting and diff checks passed. The full campaign state machine, dependency

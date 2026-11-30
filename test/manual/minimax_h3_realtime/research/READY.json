@@ -3,7 +3,7 @@
   "lane": "R5",
   "branch": "research/h3-night-a3-r5",
   "repository": "https://github.com/OrangeRedeng/sglang",
-  "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+  "source_sha": "30a729945ac5ad891ce84122319a6b6d306f2e14",
   "archived_adapter_port": "e8b1a08828e321b49678690cdfd2594d64757814",
   "reported_campaign_sha": "224262fff56d6ebdf5194dd58e85e46b2c127501",
   "campaign_ancestry_verified": false,
@@ -14,7 +14,7 @@
   "legacy_devices": 8,
   "launch_ready": false,
   "manifest": "r5_campaign.json",
-  "manifest_sha256": "e60c2f70fc36e8f1057c46683a9029a786ac73aa7fbd1e6aa64a5928e9fe52f5",
+  "manifest_sha256": "8946416a2d44991e1adbc53d86a1fa5377cf56b91a943cddfe318dfee65859f7",
   "entrypoint": "r5_campaign.py",
   "launch": "python3 \"$RESEARCH/r5_campaign.py\" --context \"$R5_ROOT/context.json\" --state \"$R5_ROOT/state.json\" --run",
   "resume": "python3 \"$RESEARCH/r5_campaign.py\" --context \"$R5_ROOT/context.json\" --state \"$R5_ROOT/state.json\" --run --resume",
@@ -99,14 +99,19 @@
   "anchors": "optional same-sigma AV context, excluded from prediction updates",
   "communication": "Reference AV broadcasts in final campaign; packed implementation independently gated and excluded from this 17-slot manifest",
   "validation": {
-    "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+    "source_sha": "30a729945ac5ad891ce84122319a6b6d306f2e14",
     "scope": "CPU/static only",
     "hardware_launched": false,
     "cpu": {
-      "passed": 210,
-      "skipped": 1,
-      "skipped_reason": "sandbox prevents local socket binding",
-      "separate_local_socket_check": "1 passed with local-bind permission; no NPU access"
+      "passed": 61,
+      "skipped": 0,
+      "suite": "test_minimax_h3_r5.py",
+      "baseline_suite": {
+        "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+        "passed": 210,
+        "skipped": 1,
+        "local_socket_check": "separately passed with bind permission"
+      }
     },
     "static": {
       "python_ast": "passed",
@@ -119,7 +124,8 @@
       "final_campaign_slots": 17,
       "automated_stage_resolution_resume": "passed CPU fixture; no hardware",
       "c4_comparability": "review required; remaining contract and saved hashes checked",
-      "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied"
+      "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied",
+      "candidate_selection": "passed: distinct WP2/WP4 retention, both PRLL experiments, dependent PLLR/2444, safe 1444 fallback and bounded 17-slot/resume workflow"
     },
     "not_validated": [
       "NPU numerical parity",
@@ -134,8 +140,7 @@
     "Operator checkpoint/prompt/allocation verification and bounded-probe authorization required",
     "Each exact contract requires real observed memory receipts and an approved startup/headroom policy",
     "New topologies, ownership, backend dispatch and quality require target validation",
-    "Human quality acceptance remains separate from performance selection",
-    "Optional R5 protected INT8 skipped without matched BF16/Q0/NZ/human acceptance chain"
+    "Human quality acceptance remains separate from performance selection"
   ],
   "deferred": [
     "boundary bridges",
@@ -255,6 +260,7 @@
     {
       "stage": 3,
       "id": "H15",
+      "selector": "topology",
       "config": {
         "video_halo": ".15",
         "video_blend": ".05"
@@ -263,6 +269,7 @@
     {
       "stage": 3,
       "id": "H25",
+      "selector": "topology",
       "config": {
         "video_halo": ".25",
         "video_blend": ".05"
@@ -270,14 +277,26 @@
     },
     {
       "stage": 3,
-      "id": "PRLL",
+      "id": "PRLL_WP2",
+      "selector": "wp2",
       "config": {
         "policy": "PRLL"
-      }
+      },
+      "fallback": "1444"
+    },
+    {
+      "stage": 3,
+      "id": "PRLL_WP4",
+      "selector": "wp4",
+      "config": {
+        "policy": "PRLL"
+      },
+      "fallback": "1444"
     },
     {
       "stage": 3,
       "id": "PLLR",
+      "selector": "prll",
       "config": {
         "policy": "PLLR"
       }
@@ -285,22 +304,19 @@
     {
       "stage": 3,
       "id": "V2444",
+      "selector": "prll",
       "config": {
+        "policy": "LLLL",
         "counts": "2444"
       }
     },
     {
       "stage": 3,
       "id": "ANCHOR",
+      "selector": "topology",
       "config": {
         "anchors": true
       }
-    },
-    {
-      "stage": 4,
-      "id": "INT8",
-      "config": {},
-      "unsupported": "R5 WP and continuation protected INT8 remain unsupported without the existing matched Q0/NZ and human acceptance chain. Skip safely; never bypass gates."
     },
     {
       "stage": 4,
@@ -343,6 +359,21 @@
     "guide overlap above22",
     "W8 LLLL",
     "new hierarchical combinations",
-    "dynamic SP group switching"
-  ]
+    "dynamic SP group switching",
+    "protected INT8 slot"
+  ],
+  "automatic_selection": {
+    "retained_family_winners": [
+      "WP2",
+      "WP4"
+    ],
+    "H15": "best feasible topology",
+    "H25": "best feasible topology",
+    "PRLL_WP2": "best feasible WP2",
+    "PRLL_WP4": "best feasible WP4",
+    "PLLR": "better completed PRLL topology",
+    "V2444": "better completed PRLL topology",
+    "ANCHOR": "best feasible topology",
+    "missing_family": "optional 1444 in the same slot with fresh memory admission; never a PRLL winner"
+  }
 }

@@ -1,12 +1,17 @@
 {
-  "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+  "source_sha": "30a729945ac5ad891ce84122319a6b6d306f2e14",
   "scope": "CPU/static only",
   "hardware_launched": false,
   "cpu": {
-    "passed": 210,
-    "skipped": 1,
-    "skipped_reason": "sandbox prevents local socket binding",
-    "separate_local_socket_check": "1 passed with local-bind permission; no NPU access"
+    "passed": 61,
+    "skipped": 0,
+    "suite": "test_minimax_h3_r5.py",
+    "baseline_suite": {
+      "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+      "passed": 210,
+      "skipped": 1,
+      "local_socket_check": "separately passed with bind permission"
+    }
   },
   "static": {
     "python_ast": "passed",
@@ -19,7 +24,8 @@
     "final_campaign_slots": 17,
     "automated_stage_resolution_resume": "passed CPU fixture; no hardware",
     "c4_comparability": "review required; remaining contract and saved hashes checked",
-    "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied"
+    "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied",
+    "candidate_selection": "passed: distinct WP2/WP4 retention, both PRLL experiments, dependent PLLR/2444, safe 1444 fallback and bounded 17-slot/resume workflow"
   },
   "not_validated": [
     "NPU numerical parity",
