@@ -178,6 +178,28 @@ def resolve(case_id, context, output, q0=False):
     require(not q0 or case["precision"] == "BF16", "Q0 requires a BF16 case")
     if quant:
         env["H3_QUANT_CASE"] = quant
+    if quant == "Q3":
+        q2 = [
+            row
+            for row in ledger
+            if row.get("eligible") is True
+            and row.get("quality_reviewed") is True
+            and row.get("actual_nz") is True
+            and row.get("precision") == "Q2_W8A8"
+            and row.get("source_sha") == sha
+            and row.get("manifest_sha256") == identity
+            and row.get("devices") == devices
+            and row.get("tp") == tp
+            and row.get("sp") == sp
+            and row.get("wp") == wp
+            and row.get("windows") == windows
+            and row.get("chunks") == 1
+            and row.get("prompt_sha256") == context["prompt_sha256"]
+            and row.get("seed") == 1101
+            and row.get("backend") == "laser_attn"
+            and row.get("policy") == "LLLL"
+        ]
+        require(q2, "Q3 requires matched Q2 actual-NZ and reviewed quality acceptance")
     if quant in ("Q2", "Q3"):
         import quantization_cases
 

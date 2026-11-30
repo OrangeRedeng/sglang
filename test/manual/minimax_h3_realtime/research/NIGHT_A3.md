@@ -82,3 +82,7 @@ components and scratch). The adapter compares every budget to live free HBM.
 Obtain validated budgets in the separately authorized device preflight; missing
 or mismatched budgets refuse launch. R4 additionally needs its detailed measured
 replica `memory_receipt`. `--describe` never probes hardware.
+
+Q03 additionally refuses launch without a matched Q2 ledger row containing
+`precision=Q2_W8A8`, `actual_nz=true`, `eligible=true` and
+`quality_reviewed=true`, with the same geometry/source/checkpoint/mask/topology.
