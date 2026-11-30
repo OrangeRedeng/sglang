@@ -768,6 +768,10 @@ class GPUWorker(GPUWorkerPostTrainingMixin):
             forward_fn: the actual forward function for reqs
             check_cancelled: skip the forward when the client cancelled log_reqs
         """
+        night_probe = None
+        if os.getenv("SGLANG_H3_NIGHT_AUDIT"):
+            os.environ["SGLANG_H3_NIGHT_REQUEST_ID"] = str(req.request_id)
+            os.environ.pop("SGLANG_H3_NIGHT_LOCAL_TILES", None)
         output_batch = None
         forward_failed = False
         # A closure left behind by an aborted dispatch must not pair with this
@@ -805,6 +809,14 @@ class GPUWorker(GPUWorkerPostTrainingMixin):
                 warmup_baseline_allocated_bytes = (
                     torch.get_device_module().memory_allocated()
                 )
+
+            if os.getenv("SGLANG_H3_NIGHT_MEMORY_PROBE") == "1":
+                from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.night_a3_audit import (
+                    MemoryProbe,
+                )
+
+                night_probe = MemoryProbe(req.request_id)
+                night_probe.start()
 
             start_time = (
                 execution_start_time
@@ -947,6 +959,32 @@ class GPUWorker(GPUWorkerPostTrainingMixin):
             if not current_platform.is_cpu():
                 torch.get_device_module().empty_cache()
         finally:
+            if os.getenv("SGLANG_H3_NIGHT_AUDIT"):
+                from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.night_a3_audit import (
+                    write,
+                )
+
+                write(
+                    "tiles",
+                    req.request_id,
+                    dict(
+                        local_tiles=int(
+                            os.environ.pop("SGLANG_H3_NIGHT_LOCAL_TILES", "0")
+                        )
+                    ),
+                )
+                os.environ.pop("SGLANG_H3_NIGHT_REQUEST_ID", None)
+            if night_probe is not None:
+                try:
+                    night_probe.finish(
+                        not forward_failed
+                        and output_batch is not None
+                        and output_batch.error is None
+                    )
+                except Exception:
+                    logger.exception(
+                        "Phase9 diagnostic memory receipt failed; admission remains blocked"
+                    )
             # also runs on the propagate_forward_errors re-raise: a warmup
             # forward that never completed must still leave a failed record,
             # or the estimator would plan from the remaining partial data

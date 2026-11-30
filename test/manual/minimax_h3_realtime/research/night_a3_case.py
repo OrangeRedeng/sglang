@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Resolve one pinned eight-A3 case; describe by default, never queue cases."""
+"""Resolve one pinned eight-A3 case; hardware execution requires explicit --run."""
 
 import argparse
 import csv
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
 import subprocess
+
+import night_a3_contract as identity
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[3]
@@ -20,17 +21,92 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def load(path):
+    return json.loads(Path(path).read_text())
+
+
 def git(*args):
     return subprocess.check_output(
         ["git", "-C", str(CHECKOUT), *args], text=True
     ).strip()
 
 
-def load(path):
-    return json.loads(Path(path).read_text())
+def isolated_environment():
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(
+            (
+                "H3_",
+                "SGLANG_",
+                "MINDIE_SD_",
+                "ASCEND_RT_VISIBLE_DEVICES",
+                "ASCEND_VISIBLE_DEVICES",
+            )
+        )
+    }
 
 
-def resolve(case_id, context, output, q0=False):
+def environment(case, context, output, prompt, features):
+    sp = int(case["sp"])
+    env = dict(
+        H3_NIGHT_A3="1",
+        H3_SOURCE_SHA=context["source_sha"],
+        H3_CHECKPOINT_MANIFEST=context["manifest"],
+        H3_CHECKPOINT_RECEIPT=context["checkpoint_receipt"],
+        H3_EXPECTED_CHECKPOINT_SHA=context["manifest_sha256"],
+        H3_PROMPT=prompt,
+        H3_SEED="1101",
+        H3_REPEATS="1",
+        H3_PROFILE="0",
+        H3_QUALITY="lossless",
+        H3_NUM_GPUS="8",
+        H3_SP_SIZE=str(sp),
+        H3_RING_SIZE="1",
+        H3_LASER16="0",
+        H3_ATTENTION_BACKEND="laser_attn",
+        H3_PIN_CPU_MEMORY="true",
+        H3_TILE_BATCH="2",
+        H3_ADALN_ONLINE="false",
+        SGLANG_H3_NPU_ADALN_MEMO="0",
+        SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS="2",
+        SGLANG_H3_LASER_SP8_PAD_HEADS="1" if sp == 8 else "0",
+        SGLANG_H3_NPU_FRAME_TRANSFER="1",
+        SGLANG_H3_LASER_DIRECT_POSTPROCESS="1",
+        SGLANG_H3_LASER_CROP_BEFORE_CAST="1",
+        SGLANG_H3_NPU_FUSED_MODULATION="1",
+        SGLANG_H3_NPU_SWIGLU_QUANT="0",
+        SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT="0",
+        SGLANG_H3_LATENT_CONTINUATION="0",
+        SGLANG_H3_WINDOW_PARALLEL=str(case["wp"]),
+        SGLANG_H3_WINDOW_WORKSPACE="0",
+        ASCEND_RT_VISIBLE_DEVICES=",".join(map(str, context["devices"])),
+        H3_OUTPUT_EXACT=str(Path(output).resolve()),
+        H3_PORT="0",
+        H3_MASTER_PORT="0",
+        SGLANG_H3_NIGHT_AUDIT=str(Path(output).resolve()),
+        H3_STARTUP_TIMEOUT=str(context.get("startup_timeout_s", 1800)),
+        H3_REQUEST_TIMEOUT=str(context.get("request_timeout_s", 1800)),
+    )
+    if int(case["windows"]) > 1:
+        env.update(
+            H3_WINDOW_POLICY=case["policy"],
+            H3_SEAM_POLICY="shifted",
+            SGLANG_H3_WINDOW_COUNT=str(case["windows"]),
+            SGLANG_H3_WINDOW_OVERLAP=case["overlap"],
+            SGLANG_H3_WINDOW_WORKSPACE="1",
+        )
+    if int(case["chunks"]) > 1:
+        env.update(
+            SGLANG_H3_LATENT_CONTINUATION="1",
+            SGLANG_H3_CONTINUATION_WINDOW_FRAMES=case["chunk_frames"].split(",")[0],
+            SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=case["guide_frames"],
+        )
+    env.update(features.get("case_env", {}).get(case["id"], {}))
+    return env
+
+
+def resolve(case_id, context, output, q0=False, memory_probe=False, tile_batch=None):
     features = load(HERE / "night_a3_features.json")
     require(case_id in features["cases"], f"{case_id}: unsupported on this branch")
     cases = {
@@ -57,14 +133,15 @@ def resolve(case_id, context, output, q0=False):
     require(
         not git("diff", "HEAD", "--")
         and not git("ls-files", "--others", "--exclude-standard"),
-        "Use a clean pinned checkout, keep context/output outside it",
+        "Use a clean pinned checkout; keep context/output outside it",
     )
-    manifest_path = Path(context["manifest"])
-    manifest = load(manifest_path)
     import checkpoint_contract
 
-    identity = checkpoint_contract.digest(manifest)
-    require(identity == context["manifest_sha256"], "Checkpoint manifest hash mismatch")
+    manifest = load(context["manifest"])
+    require(
+        checkpoint_contract.digest(manifest) == context["manifest_sha256"],
+        "Checkpoint manifest hash mismatch",
+    )
     checkpoint_contract.validate(manifest)
     require(
         manifest["family"] == "flashgen4" and manifest["decoder"]["kind"] == "lightvae",
@@ -75,10 +152,11 @@ def resolve(case_id, context, output, q0=False):
             "python3",
             str(HERE / "checkpoint_contract.py"),
             "launch",
-            str(manifest_path),
+            context["manifest"],
             context["checkpoint_receipt"],
         ],
         text=True,
+        env=isolated_environment(),
     )
     ledger = [
         json.loads(line)
@@ -97,142 +175,159 @@ def resolve(case_id, context, output, q0=False):
         hashlib.sha256(prompt.encode()).hexdigest() == context["prompt_sha256"],
         "Prompt hash mismatch",
     )
-    tp, sp, wp = (int(case[key]) for key in ("tp", "sp", "wp"))
-    require(tp * sp * wp == 8, "TP x SP x WP must equal eight")
-    if case["windows"] == "best_w":
-        eligible = [
-            row
-            for row in ledger
-            if row.get("eligible") is True
-            and row.get("quality_reviewed") is True
-            and row.get("source_sha") == sha
-            and row.get("manifest_sha256") == identity
-            and row.get("precision") == "BF16"
-            and row.get("tp") == tp
-            and row.get("sp") == sp
-            and row.get("wp") == wp
-            and row.get("devices") == devices
-            and row.get("prompt_sha256") == context["prompt_sha256"]
-            and row.get("seed") == 1101
-            and row.get("backend") == "laser_attn"
-            and row.get("policy") == "LLLL"
-            and row.get("chunks") == 1
-            and row.get("windows") in (2, 3, 4, 5, 6, 8)
-            and isinstance(row.get("median_e2e_s"), (int, float))
-            and math.isfinite(row["median_e2e_s"])
-            and row["median_e2e_s"] > 0
-        ]
-        require(eligible, "No eligible matched BF16 ledger row resolves best_w")
-        case["windows"] = str(
-            min(eligible, key=lambda row: row["median_e2e_s"])["windows"]
-        )
-    windows = int(case["windows"])
-    env = dict(
-        H3_SOURCE_SHA=sha,
-        H3_CHECKPOINT_MANIFEST=str(manifest_path),
-        H3_CHECKPOINT_RECEIPT=context["checkpoint_receipt"],
-        H3_EXPECTED_CHECKPOINT_SHA=identity,
-        H3_PROMPT=prompt,
-        H3_SEED="1101",
-        H3_REPEATS="1",
-        H3_PROFILE="0",
-        H3_QUALITY="lossless",
-        H3_NUM_GPUS="8",
-        H3_SP_SIZE=str(sp),
-        H3_RING_SIZE="1",
-        H3_LASER16="0",
-        H3_ATTENTION_BACKEND="laser_attn",
-        SGLANG_H3_LASER_SP8_PAD_HEADS="1" if sp == 8 else "0",
-        ASCEND_RT_VISIBLE_DEVICES=",".join(map(str, devices)),
-        H3_OUTPUT_EXACT=str(Path(output).resolve()),
-        H3_PORT=str(context["port"]),
-        H3_MASTER_PORT=str(context["master_port"]),
-        H3_ADALN_ONLINE="false",
-        SGLANG_H3_NPU_FRAME_TRANSFER="1",
-        SGLANG_H3_LASER_DIRECT_POSTPROCESS="1",
-        SGLANG_H3_NPU_FUSED_MODULATION="1",
-        SGLANG_H3_NPU_SWIGLU_QUANT="0",
-        SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT="0",
-        SGLANG_H3_LATENT_CONTINUATION="0",
-        SGLANG_H3_WINDOW_PARALLEL="1",
+    require(
+        int(case["tp"]) * int(case["sp"]) * int(case["wp"]) == 8,
+        "TP x SP x WP must equal eight",
     )
-    launch_case = "B0"
-    if windows > 1:
-        launch_case = "W3"
-        env.update(
-            H3_WINDOW_POLICY=case["policy"],
-            H3_SEAM_POLICY="shifted",
-            SGLANG_H3_WINDOW_COUNT=str(windows),
-            SGLANG_H3_WINDOW_OVERLAP=case["overlap"],
-            SGLANG_H3_WINDOW_WORKSPACE="1",
+    ledger = identity.latest_records(ledger)
+    winner = None
+    if case["windows"] == "best_w":
+        eligible = []
+        for row in ledger:
+            count = row.get("contract", {}).get("geometry", {}).get("windows")
+            if count not in (
+                (1, 2, 3, 4, 5, 6, 8)
+                if case_id in ("T04", "T08")
+                else (2, 3, 4, 5, 6, 8)
+            ):
+                continue
+            candidate = dict(case, windows=str(count), precision="BF16", overlap=".08")
+            env = environment(candidate, context, output, prompt, features)
+            # INT8 retains matched offline AdaLN controls until online quant dispatch is proven.
+            adaln = row.get("contract", {}).get("runtime", {}).get("H3_ADALN_ONLINE")
+            if adaln not in ("true", "false") or (
+                case["precision"] != "BF16" and adaln != "false"
+            ):
+                continue
+            env["H3_ADALN_ONLINE"] = adaln
+            env["H3_TILE_BATCH"] = "2"
+            expected = identity.contract(
+                candidate,
+                env,
+                sha,
+                context["manifest_sha256"],
+                context["prompt_sha256"],
+            )
+            if identity.performance_candidate(row, expected):
+                eligible.append(row)
+        require(
+            eligible,
+            "No exact performance candidate resolves best_w; human acceptance remains a separate gate",
         )
-    if int(case["chunks"]) > 1:
-        env.update(
-            SGLANG_H3_LATENT_CONTINUATION="1",
-            SGLANG_H3_CONTINUATION_WINDOW_FRAMES=case["chunk_frames"].split(",")[0],
-            SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=case["guide_frames"],
+        winner = min(eligible, key=lambda row: row["median_e2e_s"])
+        case["windows"] = str(winner["contract"]["geometry"]["windows"])
+    env = environment(case, context, output, prompt, features)
+    if winner:
+        env["H3_ADALN_ONLINE"] = winner["contract"]["runtime"]["H3_ADALN_ONLINE"]
+    if tile_batch is not None:
+        require(
+            case["precision"] == "BF16" and tile_batch in (2, 4, 8),
+            "Tile batching requires a matched BF16 finalist",
         )
-    env.update(features.get("case_env", {}).get(case_id, {}))
+        env["H3_TILE_BATCH"] = str(tile_batch)
     quant = "Q0" if q0 else {"Q2_W8A8": "Q2", "Q3_W8A8": "Q3"}.get(case["precision"])
-    require(not q0 or case["precision"] == "BF16", "Q0 requires a BF16 case")
-    if quant:
-        env["H3_QUANT_CASE"] = quant
+    require(not q0 or case["precision"] == "BF16", "Q0 requires BF16")
+    recipe = identity.contract(
+        case, env, sha, context["manifest_sha256"], context["prompt_sha256"]
+    )
+    expected_geometry = None
     if quant in ("Q2", "Q3"):
         import quantization_cases
 
+        expected_geometry = winner["geometry"]
         references = [load(path) for path in context["q0_maps"]]
         require(
             len(references) == 8
             and {row["rank"] for row in references} == set(range(8)),
-            "Require all eight Q0 rank precision maps",
+            "Require all eight Q0 rank maps",
         )
-        placement = f"{env['ASCEND_RT_VISIBLE_DEVICES']}:TP{tp}:SP{sp}:Ulysses{sp}:Ring1:laser_attn:pin=true:pad={env['SGLANG_H3_LASER_SP8_PAD_HEADS']}"
-        allowlist = None
+        placement = f"{env['ASCEND_RT_VISIBLE_DEVICES']}:TP{case['tp']}:SP{case['sp']}:Ulysses{case['sp']}:Ring1:laser_attn:pin=true:pad={env['SGLANG_H3_LASER_SP8_PAD_HEADS']}"
+        selections = []
         for row in references:
-            check = dict(row, rank=0)
-            selected = quantization_cases.selection(
-                "Q2", identity, placement, sha, check
-            )
-            if quant == "Q3":
-                allowlist = sorted(
-                    selected["selected"]
-                    + quantization_cases.selection(
-                        "Q4", identity, placement, sha, check
-                    )["selected"]
-                )
+            identity.require_reference(row, recipe, expected_geometry)
+            selections.append(
                 quantization_cases.selection(
-                    "Q3", identity, placement, sha, check, allowlist
-                )
+                    "Q2", context["manifest_sha256"], placement, sha, dict(row, rank=0)
+                )["selected"]
+            )
+        require(
+            all(row == selections[0] for row in selections),
+            "Q0 projection inventories disagree across ranks",
+        )
         env["H3_QUANT_REFERENCE"] = context["q0_maps"][
             next(i for i, row in enumerate(references) if row["rank"] == 0)
         ]
-        if allowlist is not None:
+        allowlist = None
+        if quant == "Q3":
+            q2_recipe = dict(recipe, precision="Q2_W8A8")
+            require(
+                any(
+                    row.get("contract") == q2_recipe
+                    and row.get("geometry") == expected_geometry
+                    and row.get("actual_nz") is True
+                    and identity.valid_geometry(row)
+                    and identity.quality_accepted(row)
+                    for row in ledger
+                ),
+                "Q3 requires matched Q2 NZ dispatch and explicit human quality acceptance",
+            )
+            allowlist = sorted(
+                selections[0]
+                + quantization_cases.selection(
+                    "Q4",
+                    context["manifest_sha256"],
+                    placement,
+                    sha,
+                    dict(references[0], rank=0),
+                )["selected"]
+            )
             env["H3_QUANT_ALLOWLIST"] = str(
                 Path(output).resolve().with_suffix(".allowlist.json")
             )
     else:
         allowlist = None
-    # Remove research defaults while retaining the container's verified platform environment.
-    runtime = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(
-            (
-                "H3_",
-                "SGLANG_",
-                "MINDIE_SD_",
-                "ASCEND_RT_VISIBLE_DEVICES",
-                "ASCEND_VISIBLE_DEVICES",
-            )
+    if quant:
+        env["H3_QUANT_CASE"] = quant
+    if int(env["H3_TILE_BATCH"]) > 2:
+        receipt = load(context["tile_receipt"])
+        base_recipe = dict(recipe, runtime=dict(recipe["runtime"], H3_TILE_BATCH="2"))
+        counts = receipt.get("active_local_tile_counts", [])
+        require(
+            any(identity.performance_candidate(row, base_recipe) for row in ledger),
+            "Tile batching needs a completed matched BF16 performance control",
         )
-    }
+        require(
+            receipt.get("contract") == base_recipe
+            and receipt.get("basis") == "all_rank_runtime_ownership"
+            and len(receipt.get("ranks", [])) == 8
+            and bool(counts)
+            and min(counts) >= int(env["H3_TILE_BATCH"]),
+            "TileBatch requires matched effective local tile counts on every active decode rank",
+        )
+        env["SGLANG_H3_NIGHT_TILE_BATCH"] = env["H3_TILE_BATCH"]
+    if int(case["wp"]) > 1 and not memory_probe:
+        require(
+            isinstance(context.get("memory_preflight", ""), str),
+            "WP memory_preflight must name a reviewed receipt file",
+        )
+        env["H3_WP_MEMORY_RECEIPT"] = context.get(
+            "memory_preflight", "PENDING_MEMORY_PREFLIGHT"
+        )
+    if memory_probe:
+        require(
+            not q0 and quant in (None, "Q2", "Q3"),
+            "Memory probe requires BF16 or protected Q2/Q3 prerequisites; Q0 is separate",
+        )
+        env.update(SGLANG_H3_NIGHT_MEMORY_PROBE="1", H3_NIGHT_MEMORY_PROBE="1")
+    env["SGLANG_H3_NIGHT_CONTRACT"] = json.dumps(recipe, sort_keys=True)
+    runtime = isolated_environment()
     runtime.update(env)
     argv = [
         "bash",
         str(HERE / "run_a3_windowing.sh"),
         "--inside",
         str(CHECKOUT),
-        launch_case,
+        "W3" if int(case["windows"]) > 1 else "B0",
         str(output),
     ]
     return dict(
@@ -243,7 +338,12 @@ def resolve(case_id, context, output, q0=False):
         env=env,
         runtime=runtime,
         allowlist=allowlist,
+        contract=recipe,
+        expected_geometry=expected_geometry,
         required_gates=case["gate"],
+        selection_purpose="performance_only",
+        quality_status="pending",
+        memory_probe=memory_probe,
     )
 
 
@@ -253,13 +353,26 @@ def main():
     parser.add_argument("--context", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--q0", action="store_true")
+    parser.add_argument(
+        "--tile-batch",
+        type=int,
+        choices=(2, 4, 8),
+        help="Use only on the selected BF16 finalist with measured local tile ownership",
+    )
+    parser.add_argument(
+        "--memory-probe",
+        action="store_true",
+        help="Later authorized diagnostic calibration; never a performance candidate",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--describe", action="store_true")
     mode.add_argument("--run", action="store_true")
     args = parser.parse_args()
     try:
         context = load(args.context)
-        result = resolve(args.case, context, args.output, args.q0)
+        result = resolve(
+            args.case, context, args.output, args.q0, args.memory_probe, args.tile_batch
+        )
         print(
             json.dumps(
                 {key: val for key, val in result.items() if key != "runtime"}, indent=2
@@ -267,41 +380,9 @@ def main():
             flush=True,
         )
         if args.run:
-            require(not args.output.exists(), "Output already exists")
-            # Probe only the allocated IDs, after applying the physical visibility mask.
-            memory = context["memory_preflight"]
-            require(
-                memory["source_sha"] == result["source_sha"]
-                and memory["case"] == args.case
-                and memory["devices"] == context["devices"]
-                and memory["manifest_sha256"] == context["manifest_sha256"],
-                "Memory preflight identity/case mismatch",
-            )
-            budgets = memory["required_free_bytes"]
-            require(
-                len(budgets) == 8 and all(type(x) is int and x > 0 for x in budgets),
-                "Require eight validated weight/residency/scratch budgets",
-            )
-            probe = (
-                "import torch,torch_npu; assert torch.npu.device_count()==8; "
-                "assert all(torch.npu.get_device_name(i).startswith('Ascend910_93') for i in range(8)); "
-                f"budgets={budgets!r}; "
-                "assert all(torch.npu.mem_get_info(i)[0]>budgets[i] for i in range(8))"
-            )
-            subprocess.run(["python3", "-c", probe], env=result["runtime"], check=True)
-            if result["allowlist"] is not None:
-                path = Path(result["env"]["H3_QUANT_ALLOWLIST"])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("x") as stream:
-                    json.dump(result["allowlist"], stream)
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.with_suffix(".launch.json").write_text(
-                json.dumps(
-                    {key: val for key, val in result.items() if key != "runtime"},
-                    indent=2,
-                )
-            )
-            os.execvpe(result["argv"][0], result["argv"], result["runtime"])
+            import night_a3_run
+
+            raise SystemExit(night_a3_run.run(result, context, args.output))
     except (
         ValueError,
         KeyError,
