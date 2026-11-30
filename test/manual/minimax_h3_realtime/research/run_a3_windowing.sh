@@ -362,11 +362,15 @@ args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --minimax-h3-adaln-online "${H3_ADALN_ONLINE:-false}"
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
+if [[ ${H3_NIGHT_A3:-0} == 1 ]]; then
+    case ${H3_TILE_BATCH:-2} in 2|4|8) ;; *) echo "Unsupported tile batch" >&2; exit 2 ;; esac
+    args+=(--dit-layerwise-offload false --use-fsdp-inference false --dist-timeout 120)
+fi
 if [[ "$family" == native50 ]]; then
     args+=(--vae-config.decoder-tile-batch 1)
 fi
 if [[ -n "$decoder" ]]; then
-    args+=(--minimax-h3-lightvae-decoder-path "$decoder" --vae-config.decoder-tile-batch 2)
+    args+=(--minimax-h3-lightvae-decoder-path "$decoder" --vae-config.decoder-tile-batch "${H3_TILE_BATCH:-2}")
 fi
 if [[ -v H3_ATTENTION_CONFIG ]]; then
     args+=(--attention-backend-config "$H3_ATTENTION_CONFIG")
@@ -449,6 +453,7 @@ echo "Devices $visible (HTTP $port, rendezvous $master_port)"
 if [[ ${H3_SERVE_ONLY:-0} == 1 ]]; then
     exec "${args[@]}"
 fi
+if [[ ${H3_NIGHT_A3:-0} == 1 ]]; then : > "$output/server-starting"; fi
 setsid env PYTHONUNBUFFERED=1 "${args[@]}" > "$output/server.log" 2>&1 &
 server=$!
 tail --pid="$server" -s 0.2 -n +1 -f "$output/server.log" &
@@ -457,15 +462,33 @@ cleanup() {
     kill -TERM -- "-$server" 2>/dev/null || true
     for _ in {1..20}; do
         kill -0 -- "-$server" 2>/dev/null || break
+        if [[ ${H3_NIGHT_A3:-0} == 1 && $(ps -o stat= -p "$server") == Z* ]]; then break; fi
         sleep 1
     done
     kill -KILL -- "-$server" 2>/dev/null || true
     wait "$server" 2>/dev/null || true
+    kill -TERM "$log_follower" 2>/dev/null || true
     wait "$log_follower" 2>/dev/null || true
+    for _ in {1..5}; do
+        kill -0 -- "-$server" 2>/dev/null || return 0
+        sleep 1
+    done
+    echo "Owned server group did not exit; halt the queue." >&2
+    exit 97
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [[ ${H3_NIGHT_A3:-0} == 1 ]]; then
+    python3 - "$server" "$output/owned-server.json" <<'PYOWNER'
+import json
+from pathlib import Path
+import sys
+pid=int(sys.argv[1])
+stat=Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+Path(sys.argv[2]).write_text(json.dumps(dict(pid=pid,start_ticks=stat[19])))
+PYOWNER
+fi
 deadline=$((SECONDS + ${H3_STARTUP_TIMEOUT:-1800}))
 until curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; do
     kill -0 "$server" 2>/dev/null && (( SECONDS < deadline )) || {
@@ -564,7 +587,7 @@ comparison = dict(
     ),
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
-    precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in (
+    precision="bf16", diagnostic=os.getenv("H3_NIGHT_MEMORY_PROBE") == "1" or any(os.getenv(key) == "1" for key in (
         "SGLANG_H3_WINDOW_PARITY", "SGLANG_H3_COUNT_BLOCKS", "SGLANG_DIFFUSION_SYNC_STAGE_PROFILING",
         "SGLANG_H3_ATTN_DISPATCH_LOG", "SGLANG_H3_ADALN_MEMO_STATS", "SGLANG_H3_SELECTIVE_FFN_LOG",
     )) or os.environ["SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK"] == "0"
@@ -602,6 +625,8 @@ comparison = dict(
     ),
     ffn_active_fraction=os.getenv("H3_FFN_ACTIVE_FRACTION", "1"),
 )
+if os.getenv("SGLANG_H3_NIGHT_CONTRACT"):
+    comparison["precision"] = json.loads(os.environ["SGLANG_H3_NIGHT_CONTRACT"])["precision"]
 (out / "comparison.json").write_text(json.dumps(comparison, indent=2))
 profiling = os.getenv("H3_PROFILE") == "1"
 repeats = 1 if profiling else int(os.getenv("H3_REPEATS", "3"))

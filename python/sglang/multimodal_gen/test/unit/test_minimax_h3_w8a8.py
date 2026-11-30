@@ -138,13 +138,19 @@ def test_q3_projection_recipe_uses_matching_q0(
     assert error.value.code == 2
 
 
-def test_w8a8_tuple_consumer_does_not_requantize():
+def test_w8a8_tuple_consumer_does_not_requantize(monkeypatch):
     import torch
     from unittest.mock import Mock
     from sglang.multimodal_gen.runtime.layers.quantization.w8a8_int_npu import (
         NPUOnlineW8A8DiffusionLinearMethod,
     )
 
+    import sys
+    from types import ModuleType
+
+    provider = ModuleType("torch_npu")
+    provider.get_npu_format = Mock(return_value=29)
+    monkeypatch.setitem(sys.modules, "torch_npu", provider)
     method = NPUOnlineW8A8DiffusionLinearMethod(None)
     output = torch.ones(3, 8, dtype=torch.bfloat16)
     method.kernel = SimpleNamespace(apply=Mock(return_value=output))
@@ -153,6 +159,9 @@ def test_w8a8_tuple_consumer_does_not_requantize():
     )
     values = torch.zeros(3, 64, dtype=torch.int8), torch.ones(3)
     assert method.apply(layer, values) is output
+    provider.get_npu_format.assert_called_once_with(layer.weight)
+    assert method.consumer_weight_format == 29
+    assert method.quant_matmul_calls == 1
     method.kernel.apply.assert_called_once_with(layer, values, None)
     layer.params_dtype = torch.float16
     with pytest.raises(ValueError, match="BF16 output"):
