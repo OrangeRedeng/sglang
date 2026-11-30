@@ -765,3 +765,7 @@ if times:
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary))
 PYLOG
+
+if [[ ${H3_NIGHT_A3:-0} == 1 && -v H3_QUANT_CASE ]]; then
+    python3 "$research/night_a3_receipts.py" "$output" > "$output/nz-validation.json"
+fi

@@ -5,6 +5,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -118,6 +119,7 @@ def resolve(case_id, context, output, q0=False):
             and row.get("chunks") == 1
             and row.get("windows") in (2, 3, 4, 5, 6, 8)
             and isinstance(row.get("median_e2e_s"), (int, float))
+            and math.isfinite(row["median_e2e_s"])
             and row["median_e2e_s"] > 0
         ]
         require(eligible, "No eligible matched BF16 ledger row resolves best_w")
@@ -126,6 +128,7 @@ def resolve(case_id, context, output, q0=False):
         )
     windows = int(case["windows"])
     env = dict(
+        H3_NIGHT_A3="1",
         H3_SOURCE_SHA=sha,
         H3_CHECKPOINT_MANIFEST=str(manifest_path),
         H3_CHECKPOINT_RECEIPT=context["checkpoint_receipt"],

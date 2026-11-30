@@ -73,3 +73,22 @@ def test_eight_device_mask_rejected_before_source_or_manifest():
     for devices in [list(range(7)), list(range(9)), [0] * 8, ["0"] * 8]:
         with pytest.raises(ValueError, match="eight"):
             module.resolve("B01", dict(devices=devices), "/tmp/unused")
+
+
+def test_missing_nz_dispatch_receipts_fail_closed(tmp_path):
+    import sys
+
+    research = (
+        Path(__file__).resolve().parents[5] / "test/manual/minimax_h3_realtime/research"
+    )
+    sys.path.insert(0, str(research))
+    from night_a3_receipts import validate
+    import json
+
+    (tmp_path / "quantization-selection.json").write_text(
+        json.dumps(dict(method="w8a8_int", selected=["blocks.1.mlp.fc1"]))
+    )
+    (tmp_path / "samples.jsonl").write_text(json.dumps(dict(response=dict(id="r1"))))
+    (tmp_path / "server.log").write_text("")
+    with pytest.raises(ValueError, match="Missing all-rank"):
+        validate(tmp_path)
