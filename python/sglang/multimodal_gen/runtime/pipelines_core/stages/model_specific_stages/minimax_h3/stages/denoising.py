@@ -834,6 +834,36 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
         )
 
         ctx = _resolve_full_loop_context(batch)
+        wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
+        if wp not in (1, 2, 4):
+            raise ValueError("H3 supports WP1/2/4; WP8 remains gated")
+        if wp > 1:
+            from sglang.srt.hardware_backend.npu.utils import is_ascend_950
+
+            if (
+                not current_platform.is_npu()
+                or is_ascend_950()
+                or server_args.num_gpus != 8
+                or server_args.tp_size * server_args.sp_degree * wp != 8
+                or server_args.tp_size not in (1, 2)
+                or server_args.ring_degree != 1
+                or server_args.dp_size != 1
+                or server_args.cfg_parallel_degree != wp
+                or server_args.use_fsdp_inference
+                or server_args.dit_cpu_offload
+                or server_args.dit_layerwise_offload
+                or os.getenv("SGLANG_H3_QUANT_METHOD", "bf16") != "bf16"
+                or ctx.plan is None
+                or ctx.plan.task != "t2va"
+                or ctx.is_ref2va
+                or ctx.keyframe is not None
+                or batch.do_classifier_free_guidance
+            ):
+                raise ValueError(
+                    "WP requires exactly eight A3 NPUs, TP1/2, fixed resident groups, BF16 T2VA and real CFG disabled"
+                )
+            if os.getenv("SGLANG_H3_WINDOW_MODE") != "global-local":
+                raise ValueError("WP requires explicit windows; no native fallback")
 
         if not (
             current_platform.is_cuda()
@@ -982,9 +1012,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 positive,
                 device=device,
             )
-            mode = None if batch.is_warmup else os.getenv("SGLANG_H3_WINDOW_MODE")
+            mode = (
+                None
+                if batch.is_warmup and wp == 1
+                else os.getenv("SGLANG_H3_WINDOW_MODE")
+            )
             window_count = (
-                2 if batch.is_warmup else int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2"))
+                2
+                if batch.is_warmup and wp == 1
+                else int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2"))
             )
             if window_count not in (2, 3, 4, 5, 6, 8) or (
                 window_count >= 3 and mode != "global-local"
@@ -1128,7 +1164,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             window_policy = "G" * prefix + "L" * (num_steps - prefix)
                         if (
                             len(window_policy) != num_steps
-                            or set(window_policy) - {"G", "L"}
+                            or set(window_policy) - {"G", "L", "P", "R"}
                             or "L" not in window_policy
                         ):
                             raise ValueError(
@@ -1151,6 +1187,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         raise ValueError(
                             "Multiple H3 windows support only fixed/shifted seams"
                         )
+                    if wp > 1 and (
+                        window_policy not in ("LLLL", "PLRL", "PRLL")
+                        or seam_policy not in ("fixed", "shifted")
+                        or (window_policy != "LLLL" and (wp != 2 or window_count != 4))
+                        or window_count % wp
+                    ):
+                        raise ValueError(
+                            "WP requires balanced LLLL or fixed WP2 W4 PLRL/PRLL"
+                        )
                     overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
                     offsets = (
                         boundary_offsets(ctx.latent_t, overlap, window_count)
@@ -1158,7 +1203,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         else (0,)
                     )
                     plans = {}
-                    for offset in offsets:
+                    for offset, kind in [
+                        (off, kind)
+                        for off in offsets
+                        for kind in sorted(set(window_policy) - {"G"})
+                    ]:
                         plan = prepare_windows(
                             packed,
                             tags,
@@ -1175,6 +1224,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
                             window_count=window_count,
+                            grouping=kind,
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1191,7 +1241,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 shared_conditioning=emb,
                             )
                             _precompute_rope_cache(model, window.branch, device=device)
-                        plans[offset] = plan
+                        plans[offset if kind == "L" else (offset, kind)] = plan
                     windows = plans[0]
                     if get_world_rank() == 0:
                         logger.info(
@@ -1240,7 +1290,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             )
                         elif seam_policy == "adaptive":
                             reason = "initial_center" if not step else "single_bucket"
-                        plan = plans[offset]
+                        kind = window_policy[step]
+                        plan = plans[offset if kind == "L" else (offset, kind)]
                         report = (
                             {}
                             if batch.profile
@@ -1257,6 +1308,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             slot,
                             profile=current_platform.is_npu() and batch.profile,
                             diagnostics=report,
+                            execution_id=batch.request_id,
                         )
                         if report is not None:
                             if window_count >= 3:
@@ -1505,7 +1557,12 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             "video_rows=%d audio_rows=%d window_rows=%s sigma_video=%s sigma_audio=%s",
                             mode or "native",
                             updates,
-                            evaluations,
+                            sum(
+                                {"L": window_count, "P": 2, "R": 3}[kind]
+                                for kind in window_policy
+                            )
+                            if wp > 1
+                            else evaluations,
                             batch.request_id,
                             "server-warmup" if batch.is_warmup else "request",
                             window_policy or "-",

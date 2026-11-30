@@ -156,7 +156,14 @@ fi
 ulysses=$((sp / ring))
 # TP is computed last: every override and case-specific change above may
 # still reshape devices and SP.
-tp=$((devices / sp))
+wp=${SGLANG_H3_WINDOW_PARALLEL:-1}
+if [[ ! "$wp" =~ ^(1|2|4)$ ]] || (( devices % (sp * wp) != 0 )); then
+    echo "Invalid WP dimension; require TP x SP x WP = devices." >&2; exit 2
+fi
+if [[ "$wp" != 1 && ( "$devices" != 8 || "$ring" != 1 || ! "$case_id" =~ ^W[2-4]$ || "$family" != flashgen4 ) ]]; then
+    echo "WP2/4 requires exactly eight A3 NPUs and FlashGen4 windows." >&2; exit 2
+fi
+tp=$((devices / (sp * wp)))
 if (( tp < 1 )); then
     echo "Topology yields an invalid TP size: devices=$devices SP=$sp." >&2
     exit 2
@@ -248,7 +255,7 @@ if [[ ${SGLANG_H3_NPU_FUSED_MODULATION:-0} == 1 && ( "$case_id" == HIST-ON || -v
     echo "Fused modulation requires Cache-DiT off and the dense FFN path." >&2; exit 2
 fi
 if [[ -v H3_WINDOW_POLICY ]]; then
-    if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local || ! "$H3_WINDOW_POLICY" =~ ^[GL]+$ ||
+    if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local || ! "$H3_WINDOW_POLICY" =~ ^[GLPR]+$ ||
         ${#H3_WINDOW_POLICY} != "$steps" || "$H3_WINDOW_POLICY" != *L* ]]; then
         echo "H3_WINDOW_POLICY requires W2–W4 and one G/L per step with at least one L." >&2
         exit 2
@@ -362,6 +369,11 @@ args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --minimax-h3-adaln-online "${H3_ADALN_ONLINE:-false}"
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
+if [[ "$wp" != 1 ]]; then
+    : "${H3_WP_MEMORY_RECEIPT:?Supply measured residency and scratch budgets}"
+    python3 "$research/night_a3_memory.py" "$H3_WP_MEMORY_RECEIPT" "$actual_source" "$identity" "$visible" "$tp" "$sp" "$wp" --check-live
+    args+=(--cfg-parallel-size "$wp" --use-fsdp-inference false --dit-layerwise-offload false --warmup-num-frames 107 --dist-timeout 120)
+fi
 if [[ "$family" == native50 ]]; then
     args+=(--vae-config.decoder-tile-batch 1)
 fi
@@ -375,6 +387,7 @@ if [[ -v H3_FFN_ACTIVE_FRACTION ]]; then
     args+=(--minimax-h3-ffn-active-fraction "$H3_FFN_ACTIVE_FRACTION")
 fi
 export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+if [[ "$wp" != 1 ]]; then export H3_LAUNCH_PLACEMENT="$H3_LAUNCH_PLACEMENT:WP$wp"; fi
 unset SGLANG_H3_QUANT_AUDIT SGLANG_H3_QUANT_CAPTURE SGLANG_H3_QUANT_REPLAY
 if [[ -v H3_QUANT_CASE ]]; then
     if [[ ( "$case_id" != B0 &&
@@ -477,6 +490,7 @@ done
 
 export H3_PROMPT="${H3_PROMPT:-$default_prompt}"
 export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+if [[ "$wp" != 1 ]]; then export H3_LAUNCH_PLACEMENT="$H3_LAUNCH_PLACEMENT:WP$wp"; fi
 echo "Server ready. Running $case_id requests."
 python3 -u - "$output" "$port" "$duration" "$steps" "$case_id" "$served_model" "$video_shift" "$audio_shift" "$tp" "$sp" "$ring" "$attention" <<'PY'
 import json
@@ -557,6 +571,7 @@ laser_topology = dict(
     configured_padding=configured_padding,
 )
 comparison = dict(
+    window_parallel_groups=int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1")),
     latent_continuation=dict(
         enabled=os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1",
         window_frames=int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
@@ -578,6 +593,7 @@ comparison = dict(
     visible_devices=[int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")],
     window_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE", "0"),
     window_count=int(os.environ["SGLANG_H3_WINDOW_COUNT"]),
+    window_policy=os.getenv("SGLANG_H3_WINDOW_POLICY", "LLLL"),
     window_overlap=float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08")),
     window_overlap_units="full_latent_time" if os.environ["SGLANG_H3_WINDOW_COUNT"] == "2" else "nominal_window_time",
     vae_tile_shape=os.getenv("SGLANG_H3_VAE_TILE_SHAPE"),
@@ -654,7 +670,8 @@ if mode in ("local", "repack"):
 elif mode == "global-local":
     policy = os.getenv("SGLANG_H3_WINDOW_POLICY", "G" * global_steps + "L" * (steps - global_steps))
 window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
-evaluations = steps + ((window_count - 1) * policy.count("L") if mode in ("local", "global-local") else 0)
+evaluations = sum({"G":1,"L":window_count,"P":2,"R":3}[kind] for kind in policy) if mode in ("local", "global-local") else steps
+wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
 updates_expected = steps
 continuation_chunks = 0
 if os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1":
@@ -695,7 +712,9 @@ for line in (out / "server.log").read_text().splitlines():
     if execution and execution[1] in rank_counts:
         request, rank, updates, nfe = execution.groups()
         rank, updates, nfe = int(rank), int(updates), int(nfe)
-        if str(rank) in rank_counts[request] or (updates, nfe) != (updates_expected, evaluations):
+        owner = rank // (len(os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")) // wp)
+        expected_nfe = sum(len(range(owner, {"L":window_count,"P":2,"R":3}[kind], wp)) for kind in policy) if wp > 1 else evaluations
+        if str(rank) in rank_counts[request] or (updates, nfe) != (updates_expected, expected_nfe):
             raise RuntimeError(f"Invalid/duplicate per-rank execution counters: {line}")
         rank_counts[request][str(rank)] = dict(scheduler_updates=updates, dit_evaluations=nfe)
     match = pattern.search(line)
@@ -765,3 +784,6 @@ if times:
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary))
 PYLOG
+if [[ "$wp" != 1 ]]; then
+    python3 "$research/night_a3_wp_receipts.py" "$output" > "$output/window_parallel.json"
+fi

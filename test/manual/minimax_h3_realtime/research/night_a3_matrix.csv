@@ -33,3 +33,7 @@ P41,R4,conditional,1,4,1,2,4,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implemen
 P42,R4,optional,1,4,2,1,4,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
 P48,R4,optional,1,8,1,2,4,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
 P88,R4,optional,1,8,1,1,8,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P26,R4,required,1,6,1,4,2,LLLL,BF16,.08,,,4,24,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P28,R4,required,1,8,1,4,2,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P2PRLL,R4,required,1,4,1,4,2,PRLL,BF16,.08,,,4,13,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P2PLRL,R4,required,1,4,1,4,2,PLRL,BF16,.08,,,4,13,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas

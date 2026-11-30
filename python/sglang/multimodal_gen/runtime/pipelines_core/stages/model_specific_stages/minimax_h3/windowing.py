@@ -3,6 +3,10 @@
 
 from dataclasses import dataclass
 import math
+import os
+import time
+
+from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
 
 import torch
 
@@ -10,6 +14,8 @@ from sglang.multimodal_gen.runtime.utils.profiler import maybe_record_function
 
 from .denoise_loop import MiniMaxH3DenoiseBranch
 from .packed_sequence import minimax_h3_packed_sequence
+
+logger = init_logger(__name__)
 
 
 @dataclass
@@ -37,6 +43,7 @@ def prepare_windows(
     anchors=False,
     reuse_workspace=False,
     window_count=2,
+    grouping="L",
 ):
     frames, height, width = latent_shape
     frame_rows = packed["img_pos"].numel() // frames
@@ -75,6 +82,8 @@ def prepare_windows(
         audio_ramp = _ramp(audio_stop - audio_start, device, cosine)
     else:
         video_ranges = n_window_ranges(frames, overlap, window_count, offset)
+        if grouping != "L":
+            video_ranges = grouped_ranges(video_ranges, grouping)
         video_times = positions[packed["img_pos"][::frame_rows], 0]
         audio_times = positions[audio_pos[0], 0]
         ranges = tuple(
@@ -231,6 +240,19 @@ def n_window_ranges(frames, overlap, count, offset=0):
     return tuple(zip((0, *starts), (*stops, frames)))
 
 
+def grouped_ranges(ranges, policy):
+    if len(ranges) != 4 or policy not in ("P", "R"):
+        raise ValueError("P/R grouping requires four base windows")
+    groups = ((0, 1), (2, 3)) if policy == "P" else ((0,), (1, 2), (3,))
+    return tuple((ranges[group[0]][0], ranges[group[-1]][1]) for group in groups)
+
+
+def owned_windows(count, groups, owner):
+    if groups not in (2, 4) or not 0 <= owner < groups or count < groups:
+        raise ValueError("Unsupported WP topology or empty resident group")
+    return tuple(range(owner, count, groups))
+
+
 def boundary_offsets(frames, overlap, window_count=2):
     if window_count >= 3:
         ranges = n_window_ranges(frames, overlap, window_count)
@@ -312,31 +334,119 @@ class WindowPredictions:
         *,
         profile=False,
         diagnostics=None,
+        execution_id=None,
     ):
+        group = None
+        wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
+        if wp > 1:
+            from sglang.multimodal_gen.runtime.distributed.parallel_state import (
+                get_cfg_group,
+            )
+
+            group = get_cfg_group()
+            if group.world_size != wp:
+                raise ValueError("WP transport size differs from resident topology")
+            owned = owned_windows(len(self.windows), wp, group.rank_in_group)
+        diagnostic_start = None
+        if group is not None and profile:
+            module = torch.get_device_module(video.device)
+            if step == 0:
+                module.reset_peak_memory_stats(video.device)
+            module.synchronize(video.device)
+            diagnostic_start = time.perf_counter()
+        local_error = None
         outputs = []
         for index, window in enumerate(self.windows):
-            tag = f"h3_window_s{step}_w{index}"
-            with maybe_record_function(f"{tag}_prepare", enabled=profile):
-                video_rows = video[window.video]
-                if window.context is not None:
-                    video_rows = torch.cat(
-                        (video_rows, video.index_select(0, window.context))
+            if group is not None and (index not in owned or local_error is not None):
+                outputs.append(None)
+                continue
+            try:
+                tag = f"h3_window_s{step}_w{index}"
+                with maybe_record_function(f"{tag}_prepare", enabled=profile):
+                    video_rows = video[window.video]
+                    if window.context is not None:
+                        video_rows = torch.cat(
+                            (video_rows, video.index_select(0, window.context))
+                        )
+                    kwargs = window.branch.forward_kwargs(
+                        video_rows=video_rows,
+                        audio_rows=audio.index_select(0, window.audio.flatten()),
+                        step_timesteps=window.timesteps[step],
+                        adaln_slot=slot,
                     )
-                kwargs = window.branch.forward_kwargs(
-                    video_rows=video_rows,
-                    audio_rows=audio.index_select(0, window.audio.flatten()),
-                    step_timesteps=window.timesteps[step],
-                    adaln_slot=slot,
+                with maybe_record_function(f"{tag}_dit", enabled=profile):
+                    v, a = forward(model, kwargs, step)
+                    if window.context is not None:
+                        v = v[: window.video.stop - window.video.start]
+                    outputs.append((v, a))
+            except Exception as error:
+                if group is None:
+                    raise
+                local_error = error
+                outputs.append(None)
+                continue
+            if group is not None:
+                from sglang.multimodal_gen.runtime.distributed import get_world_rank
+
+                logger.info(
+                    "H3 WP execution request=%s rank=%d group=%d step=%d window=%d execution_id=%s:%d:%d",
+                    execution_id,
+                    get_world_rank(),
+                    group.rank_in_group,
+                    step,
+                    index,
+                    execution_id,
+                    step,
+                    index,
+                    main_process_only=False,
+                    local_main_process_only=False,
                 )
-            with maybe_record_function(f"{tag}_dit", enabled=profile):
-                v, a = forward(model, kwargs, step)
-                if window.context is not None:
-                    v = v[: window.video.stop - window.video.start]
-                outputs.append((v, a))
+        if group is not None:
+            if profile:
+                module.synchronize(video.device)
+                compute_end = time.perf_counter()
+                group.all_reduce(torch.zeros(1, dtype=torch.int32, device=video.device))
+                module.synchronize(video.device)
+                arrived = time.perf_counter()
+            outputs = exchange_predictions(
+                group, outputs, self.windows, video, audio, local_error
+            )
+        if group is not None and profile:
+            module.synchronize(video.device)
+            exchanged = time.perf_counter()
+            sent = sum(
+                sum(value.numel() * value.element_size() for value in outputs[i])
+                for i in owned
+            ) * (wp - 1)
+            received = sum(
+                sum(value.numel() * value.element_size() for value in outputs[i])
+                for i in range(len(outputs))
+                if i not in owned
+            )
+            logger.info(
+                "H3 WP diagnostic request=%s rank=%d group=%d step=%d receipt=%s",
+                execution_id,
+                get_world_rank(),
+                group.rank_in_group,
+                step,
+                dict(
+                    compute_s=compute_end - diagnostic_start,
+                    idle_control_s=arrived - compute_end,
+                    communication_control_s=exchanged - arrived,
+                    prediction_payload_sent_bytes=sent,
+                    prediction_payload_received_bytes=received,
+                    denoise_allocator_peak_bytes=module.max_memory_allocated(
+                        video.device
+                    ),
+                    timing_scope="synchronized diagnostic only; payload excludes HCCL overhead; peak excludes final VAE",
+                ),
+                main_process_only=False,
+                local_main_process_only=False,
+            )
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):
-            if len(outputs) >= 3:
+            if isinstance(self.video_ramp, tuple):
                 return self._fuse_three(outputs, video, audio, diagnostics)
             (left_video, left_audio), (right_video, right_audio) = outputs
             if diagnostics is not None:
@@ -419,7 +529,7 @@ class WindowPredictions:
         return result
 
     def _fuse_three(self, outputs, video, audio, diagnostics):
-        if len(outputs) > 3:
+        if len(outputs) != 3:
             return self._fuse_normalized(outputs, video, audio)
         channels = self.windows[0].audio.shape[0]
         videos = [v for v, _ in outputs]
@@ -465,6 +575,38 @@ class WindowPredictions:
         )
         # Disjoint seams preserve the exclusive center; each lerp's weights sum to one.
         return video_out, audio_out.transpose(0, 1).flatten(0, 1)
+
+
+def exchange_predictions(group, outputs, windows, video, audio, local_error=None):
+    # All corresponding ranks exchange in window order using pre-created CFG groups.
+    failed = group.all_reduce(
+        torch.tensor(
+            [int(local_error is not None)], device=video.device, dtype=torch.int32
+        )
+    )
+    if failed.item():
+        raise RuntimeError(
+            "H3 WP window preparation/forward failed in a resident group"
+        ) from local_error
+    for index, window in enumerate(windows):
+        if outputs[index] is None:
+            v = torch.empty(
+                (window.video.stop - window.video.start, video.shape[-1]),
+                device=video.device,
+                dtype=torch.float32,
+            )
+            a = torch.empty(
+                (window.audio.numel(), audio.shape[-1]),
+                device=audio.device,
+                dtype=torch.float32,
+            )
+        else:
+            v, a = (value.float().contiguous() for value in outputs[index])
+        outputs[index] = (
+            group.broadcast(v, src=index % group.world_size),
+            group.broadcast(a, src=index % group.world_size),
+        )
+    return outputs
 
 
 class WindowWorkspace:

@@ -714,7 +714,7 @@ def minimax_h3_denoise_loop(
 
             slot = None if adaln_plan_slots is None else adaln_plan_slots[step]
             local_step = window_forward is not None and (
-                window_policy[step] == "L"
+                window_policy[step] != "G"
                 if window_policy is not None
                 else step >= global_steps
             )

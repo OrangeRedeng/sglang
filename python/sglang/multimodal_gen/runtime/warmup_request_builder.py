@@ -20,6 +20,8 @@ request transport path as real generation.
 """
 
 import json
+import os
+
 from copy import copy
 from dataclasses import fields, replace
 from typing import Any
@@ -709,7 +711,10 @@ def build_warmup_reqs(
                     "Warmup audio path is required for audio-input model"
                 )
             req_kwargs["audio_path"] = warmup_audio_path
-        if server_args.enable_cfg_parallel:
+        if server_args.enable_cfg_parallel and (
+            os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1") == "1"
+            or sampling_defaults.should_use_classifier_free_guidance()
+        ):
             if not req_kwargs.get("negative_prompt"):
                 req_kwargs["negative_prompt"] = DEFAULT_PLACEHOLDER_PROMPT
             req_kwargs["do_classifier_free_guidance"] = True

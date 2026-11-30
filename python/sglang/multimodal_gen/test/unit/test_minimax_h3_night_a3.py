@@ -73,3 +73,136 @@ def test_eight_device_mask_rejected_before_source_or_manifest():
     for devices in [list(range(7)), list(range(9)), [0] * 8, ["0"] * 8]:
         with pytest.raises(ValueError, match="eight"):
             module.resolve("B01", dict(devices=devices), "/tmp/unused")
+
+
+@pytest.mark.parametrize("groups,count", [(2, 4), (2, 6), (2, 8), (4, 4), (4, 8)])
+def test_wp_ownership_is_complete_and_unique(groups, count):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        owned_windows,
+    )
+
+    owned = [owned_windows(count, groups, rank) for rank in range(groups)]
+    assert sorted(i for group in owned for i in group) == list(range(count))
+    assert len({len(group) for group in owned}) == 1
+
+
+def test_wp_failure_prevents_prediction_broadcast():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        exchange_predictions,
+    )
+
+    group = SimpleNamespace(all_reduce=lambda x: torch.ones_like(x), broadcast=Mock())
+    with pytest.raises(RuntimeError, match="resident group"):
+        exchange_predictions(group, [], [], torch.empty(1), torch.empty(1))
+    group.broadcast.assert_not_called()
+
+
+def test_wp_prediction_collective_order_and_owner():
+    from types import SimpleNamespace
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        exchange_predictions,
+    )
+
+    calls = []
+
+    def broadcast(value, src):
+        calls.append((src, value.dtype))
+        return value
+
+    group = SimpleNamespace(world_size=4, all_reduce=lambda x: x, broadcast=broadcast)
+    windows = [
+        SimpleNamespace(video=slice(0, 3), audio=torch.arange(4)) for _ in range(4)
+    ]
+    outputs = [(torch.ones(3, 96), torch.ones(4, 32)) for _ in windows]
+    exchange_predictions(group, outputs, windows, torch.ones(3, 96), torch.ones(4, 32))
+    assert calls == [(owner, torch.float32) for owner in range(4) for _ in range(2)]
+
+
+def test_wp_memory_admission_checks_all_devices_and_live_budget():
+    import sys
+    from copy import deepcopy
+
+    research = (
+        Path(__file__).resolve().parents[5] / "test/manual/minimax_h3_realtime/research"
+    )
+    sys.path.insert(0, str(research))
+    from night_a3_memory import validate
+
+    receipt = dict(
+        source_sha="source",
+        manifest_sha256="model",
+        devices=list(range(8)),
+        tp=1,
+        sp=4,
+        wp=2,
+        precision="BF16",
+        basis="measured_allocations",
+        ranks=[
+            dict(
+                device=i,
+                dit_resident_bytes=600,
+                other_resident_bytes=100,
+                scratch_budget_bytes=100,
+                free_bytes=1000,
+            )
+            for i in range(8)
+        ],
+    )
+    assert validate(receipt, "source", "model", list(range(8)), 1, 4, 2) == {
+        i: 800 for i in range(8)
+    }
+    for mutation in ["source", "rank", "budget"]:
+        bad = deepcopy(receipt)
+        if mutation == "source":
+            bad["source_sha"] = "other"
+        elif mutation == "rank":
+            bad["ranks"].pop()
+        else:
+            bad["ranks"][7]["free_bytes"] = 799
+        with pytest.raises(ValueError):
+            validate(bad, "source", "model", list(range(8)), 1, 4, 2)
+
+
+def test_wp_grouped_physical_counts():
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        owned_windows,
+    )
+
+    for policy in ("PRLL", "PLRL"):
+        counts = [
+            sum(
+                len(owned_windows({"P": 2, "R": 3, "L": 4}[kind], 2, owner))
+                for kind in policy
+            )
+            for owner in range(2)
+        ]
+        assert counts == [7, 6]
+
+
+@pytest.mark.parametrize("wp,expected", [("1", True), ("2", False), ("4", False)])
+def test_warmup_cfg_transport_preserves_distilled_model(wp, expected, monkeypatch):
+    from unittest.mock import MagicMock, patch
+    from sglang.multimodal_gen.configs.sample.sampling_params import SamplingParams
+    from sglang.multimodal_gen.configs.task_type import ModelTaskType
+    from sglang.multimodal_gen.runtime.warmup_request_builder import build_warmup_reqs
+
+    args = MagicMock()
+    args.warmup_mode = "request"
+    args.warmup_steps = 4
+    args.enable_cfg_parallel = True
+    args.enable_torch_compile = False
+    args.enable_breakable_cuda_graph = False
+    args.is_arg_explicitly_set.return_value = False
+    args.pipeline_config.task_type = ModelTaskType.T2I
+    defaults = SamplingParams(guidance_scale=1.0, negative_prompt=None)
+    monkeypatch.setenv("SGLANG_H3_WINDOW_PARALLEL", wp)
+    with patch(
+        "sglang.multimodal_gen.runtime.warmup_request_builder.get_model_sampling_defaults",
+        return_value=defaults,
+    ):
+        req = build_warmup_reqs(args, warmup_resolutions=["512x512"])[0]
+    assert req.do_classifier_free_guidance is expected
+    if not expected:
+        assert req.negative_prompt is None

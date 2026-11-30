@@ -5,6 +5,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -118,6 +119,7 @@ def resolve(case_id, context, output, q0=False):
             and row.get("chunks") == 1
             and row.get("windows") in (2, 3, 4, 5, 6, 8)
             and isinstance(row.get("median_e2e_s"), (int, float))
+            and math.isfinite(row["median_e2e_s"])
             and row["median_e2e_s"] > 0
         ]
         require(eligible, "No eligible matched BF16 ledger row resolves best_w")
@@ -171,6 +173,14 @@ def resolve(case_id, context, output, q0=False):
             SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=case["guide_frames"],
         )
     env.update(features.get("case_env", {}).get(case_id, {}))
+    if wp > 1:
+        import night_a3_memory
+
+        night_a3_memory.validate(
+            load(context["memory_receipt"]), sha, identity, devices, tp, sp, wp
+        )
+        env["H3_WP_MEMORY_RECEIPT"] = context["memory_receipt"]
+        env["SGLANG_H3_WINDOW_PARALLEL"] = str(wp)
     quant = "Q0" if q0 else {"Q2_W8A8": "Q2", "Q3_W8A8": "Q3"}.get(case["precision"])
     require(not q0 or case["precision"] == "BF16", "Q0 requires a BF16 case")
     if quant:
@@ -256,7 +266,8 @@ def main():
     mode.add_argument("--run", action="store_true")
     args = parser.parse_args()
     try:
-        result = resolve(args.case, load(args.context), args.output, args.q0)
+        context = load(args.context)
+        result = resolve(args.case, context, args.output, args.q0)
         print(
             json.dumps(
                 {key: val for key, val in result.items() if key != "runtime"}, indent=2
@@ -266,7 +277,25 @@ def main():
         if args.run:
             require(not args.output.exists(), "Output already exists")
             # Probe only the allocated IDs, after applying the physical visibility mask.
-            probe = "import torch,torch_npu; assert torch.npu.device_count()==8; assert all(torch.npu.get_device_name(i).startswith('Ascend910_93') for i in range(8))"
+            memory = context["memory_preflight"]
+            require(
+                memory["source_sha"] == result["source_sha"]
+                and memory["case"] == args.case
+                and memory["devices"] == context["devices"]
+                and memory["manifest_sha256"] == context["manifest_sha256"],
+                "Memory preflight identity/case mismatch",
+            )
+            budgets = memory["required_free_bytes"]
+            require(
+                len(budgets) == 8 and all(type(x) is int and x > 0 for x in budgets),
+                "Require eight validated weight/residency/scratch budgets",
+            )
+            probe = (
+                "import torch,torch_npu; assert torch.npu.device_count()==8; "
+                "assert all(torch.npu.get_device_name(i).startswith('Ascend910_93') for i in range(8)); "
+                f"budgets={budgets!r}; "
+                "assert all(torch.npu.mem_get_info(i)[0]>budgets[i] for i in range(8))"
+            )
             subprocess.run(["python3", "-c", probe], env=result["runtime"], check=True)
             if result["allowlist"] is not None:
                 path = Path(result["env"]["H3_QUANT_ALLOWLIST"])

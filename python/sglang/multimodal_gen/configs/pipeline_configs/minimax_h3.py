@@ -99,7 +99,7 @@ class MiniMaxH3PipelineConfig(PipelineConfig):
             # --model-variant fl2va+ref2va loads a second DiT of the same size
             dit_weight_gb=61.73,
             auto_enable_cfg_parallel=False,
-            supports_cfg_parallel=False,
+            supports_cfg_parallel=os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1") in ("2", "4"),
         )
 
     def extra_dit_components(self, server_args) -> tuple[str, ...]:
