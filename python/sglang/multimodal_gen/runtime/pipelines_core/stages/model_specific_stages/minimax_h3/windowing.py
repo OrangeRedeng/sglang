@@ -235,7 +235,7 @@ def prepare_windows(
             for left, right in zip(merged, merged[1:])
         )
 
-    return WindowPredictions(
+    result = WindowPredictions(
         tuple(windows),
         video_ramp,
         audio_ramp,
@@ -245,6 +245,8 @@ def prepare_windows(
         audio_times if not full_window else None,
         reuse_workspace=reuse_workspace,
     )
+    result.blend_ranges = tuple(merged) if halo is not None else ranges
+    return result
 
 
 def _ramp(length, device, cosine=False):

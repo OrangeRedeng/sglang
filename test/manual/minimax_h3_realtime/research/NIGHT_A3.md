@@ -64,3 +64,28 @@ native/replicated models; actual Laser/SP8 dispatch; full real HTTP warmup;
 all-rank counters/quant receipts; finite outputs; ffprobe AV geometry/audio at
 32kHz; seams and audio/A-V alignment; multi-seed human quality review; actual peak
 HBM (post-request npu-smi is a snapshot only). No <=15s or quality claim is made.
+
+## R2 seam lane
+
+S01 is shifted W4 cosine with exactly G04's geometry/offset schedule. S02 uses
+.15 context/.05 blend per internal side in nominal-core units, with shifted
+boundaries. S02C is the same processed context with conventional full-halo linear
+fusion (.30 total nominal overlap); use this matched control for S02. Logs give
+both context and blend ranges. S03/S04/S05 run PLLL/PRLL/PLRL (14/13/13 logical
+forwards, four updates), grouping the full DiT. S06 boundary bridge is deferred.
+No INT8, continuation hybrids or WP are enabled in R2.
+
+```bash
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S01 --context /absolute/r2-context.json --output /absolute/results/S01 --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02C --context /absolute/r2-context.json --output /absolute/results/S02C --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S02 --context /absolute/r2-context.json --output /absolute/results/S02 --describe
+python3 test/manual/minimax_h3_realtime/research/night_a3_case.py S04 --context /absolute/r2-context.json --output /absolute/results/S04 --describe
+```
+
+Before any later `--run`, context also needs `memory_preflight`: exact
+`source_sha`, `manifest_sha256`, `case`, `devices` and `required_free_bytes`
+(eight positive integer budgets in mask order, including resident weights,
+components and scratch). The adapter compares every budget to live free HBM.
+Obtain validated budgets in the separately authorized device preflight; missing
+or mismatched budgets refuse launch. R4 additionally needs its detailed measured
+replica `memory_receipt`. `--describe` never probes hardware.

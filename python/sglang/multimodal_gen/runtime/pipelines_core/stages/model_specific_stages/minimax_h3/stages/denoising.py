@@ -1148,20 +1148,31 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         raise ValueError(
                             "H3 seam policies require global-local windowing"
                         )
-                    if window_count >= 3 and seam_policy not in ("fixed", "shifted", "cosine", "halo"):
+                    if window_count >= 3 and seam_policy not in (
+                        "fixed",
+                        "shifted",
+                        "cosine",
+                        "halo",
+                    ):
                         raise ValueError(
                             "Multiple H3 windows support only fixed/shifted seams"
                         )
                     overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
                     offsets = (
                         boundary_offsets(ctx.latent_t, overlap, window_count)
-                        if seam_policy in ("shifted", "adaptive")
+                        if seam_policy in ("shifted", "adaptive", "halo")
                         else (0,)
                     )
                     plans = {}
-                    if set(window_policy) & {"P", "R"} and (window_count != 4 or seam_policy not in ("fixed", "shifted")):
+                    if set(window_policy) & {"P", "R"} and (
+                        window_count != 4 or seam_policy not in ("fixed", "shifted")
+                    ):
                         raise ValueError("P/R policies require fixed/shifted W4")
-                    for offset, kind in [(off, kind) for off in offsets for kind in sorted(set(window_policy) - {"G"})]:
+                    for offset, kind in [
+                        (off, kind)
+                        for off in offsets
+                        for kind in sorted(set(window_policy) - {"G"})
+                    ]:
                         plan = prepare_windows(
                             packed,
                             tags,
@@ -1173,14 +1184,16 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             device=device,
                             full_window=mode == "repack",
                             offset=offset,
-                            cosine=seam_policy == "cosine",
+                            cosine=seam_policy == "cosine"
+                            or os.getenv("SGLANG_H3_WINDOW_FUSION", "linear")
+                            == "cosine",
                             anchors=seam_policy == "context",
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
                             window_count=window_count,
                             grouping=kind,
-                            halo=.15 if seam_policy == "halo" else None,
-                            blend=.05 if seam_policy == "halo" else None,
+                            halo=0.15 if seam_policy == "halo" else None,
+                            blend=0.05 if seam_policy == "halo" else None,
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1207,7 +1220,12 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             "full_latent_time"
                             if window_count == 2
                             else "nominal_window_time",
-                            {offset: plan.ranges for offset, plan in plans.items()},
+                            {
+                                offset: dict(
+                                    context=plan.ranges, blend=plan.blend_ranges
+                                )
+                                for offset, plan in plans.items()
+                            },
                         )
 
                     def window_forward(model, video, audio, step, slot):
@@ -1215,7 +1233,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         scores = None
                         decision_ms = None
                         reason = "fixed"
-                        if seam_policy == "shifted" and len(offsets) == 3:
+                        if seam_policy in ("shifted", "halo") and len(offsets) == 3:
                             offset = (0, offsets[1], offsets[2], 0)[step % 4]
                             reason = "step_schedule"
                         elif seam_policy == "adaptive" and step and len(offsets) > 1:
