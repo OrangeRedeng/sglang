@@ -321,3 +321,112 @@ def test_candidate_selection_excludes_rejections_and_duplicate_contracts(
         "fast",
         "slow",
     ]
+
+
+@pytest.mark.parametrize("window,count", [(107, 4), (90, 5)])
+def test_continuation_exact_av_frontier(window, count):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.continuation import (
+        plan_continuation_windows,
+        _audio_t,
+    )
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.time_request import (
+        minimax_h3_video_latent_t,
+    )
+
+    plan = plan_continuation_windows(362, window, 22)
+    assert len(plan) == count
+    assert plan[0].start == 0 and plan[-1].stop == 362
+    assert all(item.stop - item.start == window for item in plan)
+    committed_v = committed_a = 0
+    for item in plan:
+        vt = minimax_h3_video_latent_t(item.stop - item.start)
+        guide_v = minimax_h3_video_latent_t(item.overlap) if item.overlap else 0
+        a0, a1 = _audio_t(item.start), _audio_t(item.stop)
+        guide_a = _audio_t(item.start + item.overlap) - a0
+        assert a0 + guide_a == committed_a
+        committed_v += vt - guide_v
+        committed_a += a1 - a0 - guide_a
+    assert (committed_v, committed_a) == (107, 603)
+
+
+def test_reduced_manifest_has_seventeen_slots(monkeypatch):
+    research = (
+        Path(__file__).resolve().parents[5] / "test/manual/minimax_h3_realtime/research"
+    )
+    monkeypatch.syspath_prepend(str(research))
+    import r5_campaign
+
+    manifest = json.loads((research / "r5_campaign.json").read_text())
+    r5_campaign.validate_manifest(manifest)
+    assert sum(len(manifest[f"stage{i}"]) for i in range(1, 5)) == 17
+    assert len(manifest["stage1"]) == len(manifest["stage3"]) == 6
+    assert [x["config"]["chunk_frames"] for x in manifest["stage2"]] == [107, 90]
+
+
+def test_full_campaign_dependency_resolution_without_hardware(tmp_path, monkeypatch):
+    research = (
+        Path(__file__).resolve().parents[5] / "test/manual/minimax_h3_realtime/research"
+    )
+    monkeypatch.syspath_prepend(str(research))
+    import r5_campaign
+    import night_a3_run
+    from night_a3_contract import digest
+
+    manifest_path = research / "r5_campaign.json"
+    ledger = tmp_path / "cpu-ledger.jsonl"
+    ledger.write_text("")
+    context = dict(
+        devices=list(range(16)),
+        ledger=str(ledger),
+        campaign_admission=dict(
+            approved_by="cpu-fixture",
+            probe_topologies=["cpu-fixture"],
+            memory_policy=dict(
+                reviewer="cpu-fixture",
+                headroom_bytes=1,
+                justification="synthetic unit fixture, never used for device admission",
+                startup_bounds_reviewed=True,
+            ),
+        ),
+    )
+    context_path = tmp_path / "context.json"
+    context_path.write_text(json.dumps(context))
+    monkeypatch.setattr(night_a3_run, "lease", lambda *args: None)
+    monkeypatch.setattr(r5_campaign, "report", lambda *args: None)
+    calls = []
+
+    def candidate(state, state_path, name, stage, cfg, context):
+        calls.append(name)
+        contract = {key: value for key, value in cfg.items() if key != "repeats"}
+        state["cases"][name] = dict(
+            stage=stage, config=cfg, contract=contract, status="passed", output=name
+        )
+        geometry = {"cpu_fixture": True}
+        row = dict(
+            output=name,
+            contract=contract,
+            median_e2e_s=30 + len(calls) / 100,
+            status="passed",
+            performance_candidate=True,
+            diagnostic=False,
+            quality_status="pending",
+            geometry=geometry,
+            geometry_verified=True,
+            geometry_sha256=digest(geometry),
+        )
+        with ledger.open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+        r5_campaign.atomic(state_path, state)
+
+    monkeypatch.setattr(r5_campaign, "candidate", candidate)
+    state_path = tmp_path / "state.json"
+    r5_campaign.execute(manifest_path, context_path, state_path)
+    state = json.loads(state_path.read_text())
+    assert state["complete"]
+    assert "C4" in calls and "C5" in calls
+    assert state["cases"]["INT8"]["status"] == "skipped"
+    assert len([x for x in calls if x.startswith("REPEAT-")]) == 3
+    assert len([x for x in calls if not x.startswith("REPEAT-")]) <= 17
+    before = calls.copy()
+    r5_campaign.execute(manifest_path, context_path, state_path)
+    assert calls == before

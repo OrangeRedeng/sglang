@@ -39,7 +39,7 @@ def atomic(path, value):
 
 def ledger(context):
     rows = []
-    for name in [context["ledger"], *context.get("reuse_ledgers", [])]:
+    for name in [*context.get("reuse_ledgers", []), context["ledger"]]:
         rows.extend(
             json.loads(line)
             for line in Path(name).read_text().splitlines()
@@ -84,6 +84,59 @@ def validate_memory_policy(policy):
         )
 
 
+def comparable_c4(row, recipe, context):
+    original = row.get("contract", {})
+    proof = next(
+        (
+            item
+            for item in context.get("source_equivalence", [])
+            if item.get("case") == "C4"
+            and item.get("from_sha") == original.get("source_sha")
+            and item.get("to_sha") == recipe.get("source_sha")
+            and item.get("reviewer")
+            and item.get("justification")
+        ),
+        None,
+    )
+    expected = dict(recipe, source_sha=original.get("source_sha"))
+    if not proof or not performance_candidate(row, expected):
+        return False
+    # Reuse the old observation with its original source identity, never relabel it.
+    import hashlib
+
+    root = Path(row["output"])
+    if not row.get("media_sha256"):
+        return False
+    for name, checksum in row["media_sha256"].items():
+        path = root / name
+        if Path(name).name != name or not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
+                return False
+    return True
+
+
+def validate_manifest(manifest):
+    limits = [6, 2, 6, 3]
+    allowed = {(1, 8, 2), (8, 1, 2), (2, 4, 2), (1, 4, 4), (4, 1, 4), (2, 2, 4)}
+    if any(
+        tuple(item["config"][key] for key in ("tp", "sp", "wp")) not in allowed
+        for item in manifest["stage1"]
+    ):
+        raise ValueError("Topology is outside the final reduced campaign")
+    ids = [item["id"] for stage in range(1, 5) for item in manifest[f"stage{stage}"]]
+    if (
+        manifest.get("max_new_configurations") != 17
+        or len(ids) > 17
+        or len(set(ids)) != len(ids)
+        or any(len(manifest[f"stage{i + 1}"]) > cap for i, cap in enumerate(limits))
+    ):
+        raise ValueError(
+            "Final campaign allows at most 17 configurations in the fixed stage bounds"
+        )
+
+
 def review_memory(receipt, policy):
     validate_memory_policy(policy)
     observed = receipt["observed_required_free_bytes"]
@@ -100,6 +153,28 @@ def review_memory(receipt, policy):
     return receipt
 
 
+def resolve_config(cfg, context, output, memory_probe=False):
+    from night_a3_case import resolve
+
+    context = copy.deepcopy(context)
+    if cfg.get("kind") == "continuation":
+        case = "C04" if cfg["chunk_frames"] == 107 else "C05"
+        if (
+            cfg["chunk_frames"] not in (90, 107)
+            or cfg.get("wp") != 1
+            or cfg.get("guide_frames") != 22
+        ):
+            raise ValueError("Only C4/C5 with 22-frame guides and WP1 are supported")
+        context.pop("r5", None)
+        context["campaign_continuation"] = cfg
+        context["topology"] = {case: {key: cfg[key] for key in ("tp", "sp", "wp")}}
+    else:
+        case = "R5"
+        context["r5"] = cfg
+        context["topology"] = {}
+    return resolve(case, context, output, memory_probe=memory_probe), context
+
+
 def subprocess_case(result, context, output):
     from night_a3_run import run
 
@@ -107,8 +182,6 @@ def subprocess_case(result, context, output):
 
 
 def attempt(state, state_path, name, phase, cfg, context, output, memory_probe=False):
-    from night_a3_case import resolve
-
     key = name + ":" + phase
     attempts = state.setdefault("attempts", {})
     base_output = Path(output)
@@ -162,15 +235,13 @@ def attempt(state, state_path, name, phase, cfg, context, output, memory_probe=F
         output = Path(str(base_output) + "-retry1")
     status_path = Path(output).with_suffix(".status.json")
     ctx = copy.deepcopy(context)
-    ctx["r5"] = cfg
-    ctx["topology"] = {}
     ctx["memory_preflight"] = ctx.get("memory_preflight", "PENDING_MEMORY_PREFLIGHT")
     ctx["case_timeout_s"] = min(
         int(ctx.get("case_timeout_s", 3600)), int(state["deadline_unix"] - time.time())
     )
     if ctx["case_timeout_s"] <= 0:
         raise RuntimeError("Durable campaign deadline reached")
-    result = resolve("R5", ctx, output, memory_probe=memory_probe)
+    result, ctx = resolve_config(cfg, ctx, output, memory_probe=memory_probe)
     if memory_probe:
         ctx["probe_admission"] = dict(
             contract_sha256=digest(result["contract"]),
@@ -203,8 +274,6 @@ def attempt(state, state_path, name, phase, cfg, context, output, memory_probe=F
 
 
 def candidate(state, state_path, name, stage, cfg, context):
-    from night_a3_case import resolve
-
     root = state_path.parent
     entry = state["cases"].setdefault(
         name, dict(stage=stage, config=cfg, status="pending")
@@ -214,7 +283,7 @@ def candidate(state, state_path, name, stage, cfg, context):
     if entry["status"] in ("passed", "reused", "skipped"):
         return
     ctx = copy.deepcopy(context)
-    ctx.update(r5=cfg, topology={}, memory_preflight="PENDING_MEMORY_PREFLIGHT")
+    ctx.update(memory_preflight="PENDING_MEMORY_PREFLIGHT")
     # Tile admission comes from the exact BF16 TileBatch2 parent, never a guess.
     if cfg.get("tile_batch", 2) != 2:
         control = dict(cfg, tile_batch=2)
@@ -236,7 +305,7 @@ def candidate(state, state_path, name, stage, cfg, context):
         ctx["tile_receipt"] = str(tile)
     output = root / "cases" / name
     try:
-        resolved = resolve("R5", ctx, output)
+        resolved, ctx = resolve_config(cfg, ctx, output)
     except (ValueError, KeyError) as error:
         if "TileBatch" not in str(error) and "Tile batching" not in str(error):
             raise
@@ -256,9 +325,16 @@ def candidate(state, state_path, name, stage, cfg, context):
         atomic(state_path, state)
         return
     prior = [row for row in rows if performance_candidate(row, recipe)]
+    if name == "C4" and not prior:
+        prior = [row for row in rows if comparable_c4(row, recipe, context)]
     if prior and cfg.get("repeats", 1) == 1:
         row = min(prior, key=lambda x: x["median_e2e_s"])
-        entry.update(status="reused", output=row["output"])
+        entry.update(status="reused", output=row["output"], contract=row["contract"])
+        if row["contract"] != recipe:
+            entry.update(
+                requested_contract=recipe,
+                comparability="operator-reviewed C4 source equivalence; original observation and source retained",
+            )
         atomic(state_path, state)
         return
     admission = context["campaign_admission"]
@@ -302,20 +378,23 @@ def stage_cases(manifest, state, context, stage):
             (item["id"], dict(defaults, **item["config"]))
             for item in manifest["stage1"]
         ]
-    winners = best(state, context, [1] if stage == 2 else [1, 2])
+    if stage == 2:
+        return [(item["id"], item["config"]) for item in manifest["stage2"]]
+    if stage == 3:
+        winners = best(state, context, [1])
+    else:
+        winners = best(state, context, [1, 2, 3])
     if not winners:
         return []
-    parent = winners[0]["config"]
-    if stage in (2, 3):
+    if stage in (3, 4):
         return [
-            (item["id"], dict(parent, **item["config"]))
+            (item["id"], dict(winners[0]["config"], **item["config"]))
             for item in manifest[f"stage{stage}"]
-            if not item.get("unsupported")
+            if not item.get("unsupported") and item["id"] != "COMBINED"
         ]
-    finalists = best(state, context, [1, 2, 3, 4], 3)
     return [
-        (f"F{i + 1}", dict(entry["config"], repeats=3))
-        for i, entry in enumerate(finalists)
+        (f"REPEAT-F{i + 1}", dict(entry["config"], repeats=3))
+        for i, entry in enumerate(best(state, context, [1, 2, 3, 4], 3))
     ]
 
 
@@ -324,6 +403,7 @@ def execute(manifest_path, context_path, state_path):
 
     context = load(context_path)
     manifest = load(manifest_path)
+    validate_manifest(manifest)
     if len(context["devices"]) != 16 or len(set(context["devices"])) != 16:
         raise ValueError("Campaign requires exactly sixteen distinct A3 devices")
     admission = context["campaign_admission"]
@@ -357,25 +437,43 @@ def execute(manifest_path, context_path, state_path):
         if state.get("complete"):
             report(state_path, context)
             return
-        for stage in range(1, 5):
+        for stage in range(1, 6):
             key = str(stage)
-            if stage == 4:
-                quality = best(state, context, [2])
-                acceleration = best(state, context, [3])
-                if quality and acceleration:
-                    cfg = dict(quality[0]["config"])
-                    if all(
-                        cfg[key] == acceleration[0]["config"][key]
-                        for key in ("tp", "sp", "wp")
-                    ):
-                        cfg.update(
-                            {
-                                key: acceleration[0]["config"][key]
-                                for key in ("tile_batch", "packed")
-                                if key in acceleration[0]["config"]
-                            }
-                        )
-                        candidate(state, state_path, "COMBINED", 4, cfg, context)
+            if stage == 5:
+                acceleration = best(state, context, [4])
+                quality = [
+                    entry
+                    for entry in best(state, context, [1, 2, 3], 17)
+                    if acceleration
+                    and all(
+                        entry["config"].get(k) == acceleration[0]["config"].get(k)
+                        for k in ("kind", "tp", "sp", "wp")
+                    )
+                ]
+                if (
+                    quality
+                    and acceleration
+                    and all(
+                        quality[0]["config"].get(k) == acceleration[0]["config"].get(k)
+                        for k in ("kind", "tp", "sp", "wp")
+                    )
+                ):
+                    cfg = dict(
+                        quality[0]["config"],
+                        tile_batch=acceleration[0]["config"].get("tile_batch", 2),
+                    )
+                    candidate(state, state_path, "COMBINED", 4, cfg, context)
+                else:
+                    state["cases"].setdefault(
+                        "COMBINED",
+                        dict(
+                            stage=4,
+                            config={},
+                            status="skipped",
+                            blocker="No compatible quality/tuning winners",
+                        ),
+                    )
+                    atomic(state_path, state)
             if key not in state["stages"]:
                 cases = stage_cases(manifest, state, context, stage)
                 if len(cases) > manifest["stage_limits"][stage - 1]:
@@ -389,13 +487,13 @@ def execute(manifest_path, context_path, state_path):
                     )
                 candidate(state, state_path, name, stage, cfg, context)
                 report(state_path, context)
-            if stage == 3:
-                for item in manifest["stage3"]:
+            if stage == 4:
+                for item in manifest["stage4"]:
                     if item.get("unsupported"):
                         state["cases"].setdefault(
                             item["id"],
                             dict(
-                                stage=3,
+                                stage=4,
                                 config=item["config"],
                                 status="skipped",
                                 blocker=item["unsupported"],
@@ -430,8 +528,20 @@ def main():
         base = load(args.prepare_context)
         args.state.parent.mkdir(parents=True, exist_ok=True)
         new_ledger = args.state.parent / "LEDGER.jsonl"
+        prompt_rows = [
+            json.loads(line)
+            for line in Path(base["ledger"]).read_text().splitlines()
+            if line.strip()
+        ]
+        prompt_rows = [
+            row
+            for row in prompt_rows
+            if row.get("request_id") == base["prompt_request_id"] and row.get("prompt")
+        ]
+        if len(prompt_rows) != 1:
+            raise ValueError("Original prompt ledger row must be unique")
         with new_ledger.open("x") as stream:
-            stream.write(Path(base["ledger"]).read_text())
+            stream.write(json.dumps(prompt_rows[0]) + "\n")
         old_ledger = base["ledger"]
         base.update(
             source_sha=subprocess.check_output(

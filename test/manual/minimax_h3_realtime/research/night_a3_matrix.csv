@@ -46,3 +46,4 @@ T08,R1,required,1,best_w,1,8,1,LLLL,BF16,.08,,,4,,15,Matched BF16 SP8 candidate;
 P12,R4,required,1,2,1,4,2,LLLL,BF16,.08,,,4,8,15,Measured WP memory admission and all-rank ownership,Balanced/near-balanced conditional WP
 P46,R4,required,1,6,1,2,4,LLLL,BF16,.08,,,4,24,15,Measured WP memory admission and all-rank ownership,Balanced/near-balanced conditional WP
 R5,R5,required,1,4,1,8,2,LLLL,BF16,.08,,,4,16,15,exact memory admission,Quality aware fixed resident WP
+C05,R5,required,5,1,2,8,1,LLLL,BF16,,"90,90,90,90,90",22,20,20,15,exact memory admission,Five native latent chunks and one final AV decode

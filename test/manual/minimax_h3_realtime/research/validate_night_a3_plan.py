@@ -13,7 +13,7 @@ for r in rows:
     seen.add(ident)
     c = int(r["chunks"])
     tp, sp, wp = (int(r[k]) for k in ("tp", "sp", "wp"))
-    assert tp * sp * wp == 8, ident
+    assert tp * sp * wp == (16 if r["lane"] == "R5" else 8), ident
     assert r["precision"] in ("BF16", "Q2_W8A8", "Q3_W8A8"), ident
     assert int(r["expected_updates"]) == 4 * c, ident
     if r["windows"].isdigit():
@@ -37,5 +37,5 @@ for r in rows:
     assert r["duration_s"] == "15", ident
     assert r["gate"], ident
 print(
-    f"PASS: {len(rows)} proposed cases, 8-device topology, static counts and frame coverage. No hardware validation."
+    f"PASS: {len(rows)} proposed cases, 8/16-device topology, static counts and frame coverage. No hardware validation."
 )

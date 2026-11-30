@@ -111,9 +111,30 @@ def environment(case, context, output, prompt, features):
             SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=case["guide_frames"],
         )
     env.update(features.get("case_env", {}).get(case["id"], {}))
+    if case["id"] in ("C04", "C05") and context.get("campaign_continuation"):
+        cfg = context["campaign_continuation"]
+        require(
+            int(case["wp"]) == 1, "Continuation cannot combine with window parallelism"
+        )
+        env.update(
+            H3_REPEATS=str(cfg.get("repeats", 1)),
+            H3_TILE_BATCH=str(cfg.get("tile_batch", 2)),
+            SGLANG_PERF_LOG_DIR=str(Path(output).resolve() / "stage-metrics"),
+        )
+        require(
+            int(env["H3_REPEATS"]) in (1, 3),
+            "Continuation screens once and repeats finalists only",
+        )
+
     if case["id"] == "R5":
         cfg = context["r5"]
-        require(not (case["policy"] == "LLLL" and str(cfg.get("counts", str(case["windows"]) * 4)) == "8888"), "W8 LLLL was explicitly quality rejected")
+        require(
+            not (
+                case["policy"] == "LLLL"
+                and str(cfg.get("counts", str(case["windows"]) * 4)) == "8888"
+            ),
+            "W8 LLLL was explicitly quality rejected",
+        )
         require(ranks == 16, "R5 campaign requires exactly sixteen devices")
         require(
             int(case["tp"]) in (1, 2, 4, 8) and sp in (1, 2, 4, 8),

@@ -1,11 +1,13 @@
 {
-  "version": 1,
+  "version": 2,
+  "max_new_configurations": 17,
   "deadline_seconds": 43200,
   "stage_limits": [
-    8,
-    8,
-    4,
-    4
+    6,
+    2,
+    6,
+    3,
+    3
   ],
   "defaults": {
     "windows": 4,
@@ -17,11 +19,11 @@
   },
   "stage1": [
     {
-      "id": "TP2SP8WP1",
+      "id": "TP1SP8WP2",
       "config": {
-        "tp": 2,
+        "tp": 1,
         "sp": 8,
-        "wp": 1
+        "wp": 2
       }
     },
     {
@@ -29,22 +31,6 @@
       "config": {
         "tp": 8,
         "sp": 1,
-        "wp": 2
-      }
-    },
-    {
-      "id": "TP4SP1WP4",
-      "config": {
-        "tp": 4,
-        "sp": 1,
-        "wp": 4
-      }
-    },
-    {
-      "id": "TP4SP2WP2",
-      "config": {
-        "tp": 4,
-        "sp": 2,
         "wp": 2
       }
     },
@@ -57,14 +43,6 @@
       }
     },
     {
-      "id": "TP2SP2WP4",
-      "config": {
-        "tp": 2,
-        "sp": 2,
-        "wp": 4
-      }
-    },
-    {
       "id": "TP1SP4WP4",
       "config": {
         "tp": 1,
@@ -73,15 +51,49 @@
       }
     },
     {
-      "id": "TP1SP8WP2",
+      "id": "TP4SP1WP4",
       "config": {
-        "tp": 1,
-        "sp": 8,
-        "wp": 2
+        "tp": 4,
+        "sp": 1,
+        "wp": 4
+      }
+    },
+    {
+      "id": "TP2SP2WP4",
+      "config": {
+        "tp": 2,
+        "sp": 2,
+        "wp": 4
       }
     }
   ],
   "stage2": [
+    {
+      "id": "C4",
+      "config": {
+        "kind": "continuation",
+        "chunk_frames": 107,
+        "guide_frames": 22,
+        "tp": 2,
+        "sp": 8,
+        "wp": 1,
+        "tile_batch": 2
+      }
+    },
+    {
+      "id": "C5",
+      "config": {
+        "kind": "continuation",
+        "chunk_frames": 90,
+        "guide_frames": 22,
+        "tp": 2,
+        "sp": 8,
+        "wp": 1,
+        "tile_batch": 2
+      }
+    }
+  ],
+  "stage3": [
     {
       "id": "H15",
       "config": {
@@ -97,52 +109,36 @@
       }
     },
     {
-      "id": "B10",
-      "config": {
-        "video_halo": ".25",
-        "video_blend": ".10"
-      }
-    },
-    {
-      "id": "EARLY",
-      "config": {
-        "video_halo": ".25,.15,.15,.15",
-        "video_blend": ".05"
-      }
-    },
-    {
-      "id": "LATE",
-      "config": {
-        "video_halo": ".15,.15,.25,.25",
-        "video_blend": ".05"
-      }
-    },
-    {
       "id": "PRLL",
       "config": {
-        "policy": "PRLL",
-        "video_halo": ".15",
-        "video_blend": ".05"
+        "policy": "PRLL"
+      }
+    },
+    {
+      "id": "PLLR",
+      "config": {
+        "policy": "PLLR"
       }
     },
     {
       "id": "V2444",
       "config": {
-        "counts": "2444",
-        "video_halo": ".15",
-        "video_blend": ".05"
+        "counts": "2444"
       }
     },
     {
       "id": "ANCHOR",
       "config": {
-        "anchors": true,
-        "video_halo": ".15",
-        "video_blend": ".05"
+        "anchors": true
       }
     }
   ],
-  "stage3": [
+  "stage4": [
+    {
+      "id": "INT8",
+      "config": {},
+      "unsupported": "R5 WP and continuation protected INT8 remain unsupported without the existing matched Q0/NZ and human acceptance chain. Skip safely; never bypass gates."
+    },
     {
       "id": "TILE4",
       "config": {
@@ -150,24 +146,16 @@
       }
     },
     {
-      "id": "TILE8",
-      "config": {
-        "tile_batch": 8
-      }
-    },
-    {
-      "id": "PACK",
-      "config": {
-        "packed": true
-      }
-    },
-    {
-      "id": "INT8",
-      "config": {},
-      "unsupported": "Protected W8A8 on the new R5 WP/AdaLN/halo path has no matched all-rank NZ and human-accepted BF16/Q0 chain; retained Phase9 gates forbid automatic promotion. Skip this optional case."
+      "id": "COMBINED",
+      "config": {}
     }
   ],
-  "prepared_alternatives": {
+  "finalists": {
+    "distinct": 3,
+    "measured_requests": 3,
+    "new_configurations": false
+  },
+  "supported_runtime": {
     "policies": [
       "LLLL",
       "PLLL",
@@ -183,17 +171,22 @@
       "2448",
       "4442",
       "1444"
-    ],
-    "overlap_schedules": [
-      ".15,.08,.08,.08",
-      ".08,.08,.15,.15"
     ]
   },
+  "excluded": [
+    "TP1/SP16",
+    "TP16/SP1",
+    "C6",
+    "C8",
+    "guide overlap above22",
+    "W8 LLLL",
+    "new hierarchical combinations",
+    "dynamic SP group switching"
+  ],
   "deferred": [
     "boundary bridges",
     "adaptive bridges",
     "nested SP transitions",
-    "SP16",
     "dynamic TP and weight redistribution"
   ]
 }

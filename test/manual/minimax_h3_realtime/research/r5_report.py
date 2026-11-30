@@ -53,6 +53,12 @@ def previews(root, geometry):
             round((left[1] + right[0]) / 2 / frames * (362 / 24), 3)
             for left, right in zip(ranges, ranges[1:])
         )
+    seams.update(
+        round(left["frames"][1] / 24, 3)
+        for left, right in zip(
+            geometry.get("chunks", []), geometry.get("chunks", [])[1:]
+        )
+    )
     for i, center in enumerate(sorted(seams)):
         path = target / f"seam-{i:02d}.mp4"
         if not path.exists():
@@ -143,7 +149,7 @@ def generate(state_path, context=None):
     state = json.loads(state_path.read_text())
     reviews = {}
     if context:
-        for name in [context["ledger"], *context.get("reuse_ledgers", [])]:
+        for name in [*context.get("reuse_ledgers", []), context["ledger"]]:
             for row in latest_records(read_rows(Path(name))):
                 reviews[row.get("output")] = row
     rows = []

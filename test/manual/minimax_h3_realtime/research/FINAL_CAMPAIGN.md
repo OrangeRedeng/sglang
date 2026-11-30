@@ -33,7 +33,8 @@ python3 "$RESEARCH/r5_campaign.py" --prepare-context "$OLD_CONTEXT" \
   --context "$R5_ROOT/context.json" --state "$R5_ROOT/state.json"
 ```
 
-The preparer copies the old ledger to a new file and points the new context at
+The preparer copies the original prompt row into a new ledger, reads old results
+through read-only reuse ledgers, and points the new context at
 this exact checkout SHA. Confirm checkpoint manifest/receipt, original prompt,
 16-device exclusive allocation and all paths. Fill `campaign_admission` with an
 operator identity, a list of authorized probe topologies (for example the names
@@ -78,25 +79,39 @@ Engines are deliberately fresh between different contracts; same-contract final
 repeats share a single engine and HTTP warmup. Receipt reuse always requires the
 full experimental contract; source mismatches never become matched controls.
 
-The default stages are bounded: eight topology screens; eight quality/context
-screens on the fastest feasible topology; up to four acceleration cases; one
-compatible combination and three distinct finalists with three measured samples
-each. Selection is for performance only. Explicit quality rejections are
-excluded. W8 LLLL is rejected unconditionally. An accepted label requires the
-existing named human review tied to contract, geometry and saved AV hashes.
+The final manifest has **at most 17 new configurations**:
 
-Stage1 separately exercises TP8/SP1/WP2, TP4/SP1/WP4, TP1/SP8/WP2,
-TP1/SP4/WP4 and the requested TP/SP hybrids, plus TP2/SP8/WP1. Pure TP uses
-Ulysses1; it never silently becomes SP. Actual TP/SP/WP memberships, Ulysses and
-Ring sizes, sharding admission, execution counts and ownership are checked.
-Laser is an explicit case setting. FA is selectable only with divisible local
-heads; unsupported combinations fail preflight rather than substituting Laser.
+- Six W4 BF16 topology screens: TP1/SP8/WP2, TP8/SP1/WP2, TP2/SP4/WP2,
+  TP1/SP4/WP4, TP4/SP1/WP4 and TP2/SP2/WP4.
+- C4 (107 frames/chunk, guide overlap22) and C5 (90 frames/chunk, overlap22),
+  using the existing native continuation path at TP2/SP8/WP1.
+- Six R5 cases on the fastest feasible screened topology: cosine halo .15/blend
+  .05, cosine halo .25/blend .05, PRLL, PLLR, 2444 and same-sigma global AV anchors.
+- Three final tuning slots: protected INT8 (safely skipped if unsupported),
+  VAE TileBatch4 and the best compatible combination.
 
-Stage2 defaults include all three matched halo/blend pairs, matched early/late
-context schedules, PRLL, 2444 and shared same-sigma AV anchors. The manifest also
-lists prepared alternatives: LLLL/PLLL/PRLL/PLRL/PLLR/PPLL/GPLL and
-2444/2244/2448/4442/1444. Choose alternatives before launching by editing a copy
-of the manifest and passing `--manifest`; do not change a running manifest.
+Screening uses one HTTP warmup and one measured request. Diagnostic memory
+probes are separately labelled. Only the top three distinct promising contracts
+are repeated, with one warmup and three measured requests on each engine; repeats
+are not new configurations. Complete original AV is retained for review.
+No C6/C8, larger guide overlaps, W8 LLLL, new hierarchical combinations,
+TP1/SP16, TP16/SP1 or dynamic group switching enters the manifest.
+
+Existing completed measurements are reused automatically when the complete
+contract matches. C4 also permits an explicit operator-reviewed source
+comparability receipt in `source_equivalence`, with `case: "C4"`, `from_sha`,
+`to_sha`, `reviewer` and `justification`. Every other contract field must match,
+the geometry must be certified, and saved AV hashes must verify. The original
+observation retains its original source SHA and is labelled comparable, rather
+than being relabelled as a new-source run. No old memory admission is transferred.
+Without such evidence, a cross-source C4 result is not assumed comparable.
+
+Selection is for performance only. Explicit quality rejections are excluded.
+An accepted label requires the existing named human review tied to contract,
+geometry and saved AV hashes. Review candidate quality before accepting results.
+Pure TP uses Ulysses1; actual TP/SP/WP groups and physical ownership are certified.
+Laser is explicit; FA requires divisible local heads and never silently falls
+back to another backend.
 
 Every step reads the immutable current global AV state. Windows and context
 retain absolute multimodal RoPE. Context-only predictions are cropped before
@@ -116,12 +131,12 @@ packed row counts and duplicated rows are recorded. `counts` is independent of
 these schedules. `overlap` schedules apply to ordinary windows; explicit halo
 and blend replace their ordinary overlap geometry. R5 uses fixed seam centers.
 
-Stage3 enables TileBatch4/8 only when the exact BF16 parent's runtime local tile
-counts permit them. Packed AV broadcast is independently gated and retains the
-separate broadcasts as control. Protected INT8 is explicitly skipped in this
-initial R5 campaign: the new WP/AdaLN/halo path lacks its required matched Q0,
-all-rank NZ and human acceptance chain. Existing Phase9 protected INT8 gates are
-preserved; this runner never bypasses them to fill an optional slot.
+The tuning stage enables TileBatch4 only when the exact BF16 parent's runtime
+local tile counts permit it. Protected INT8 is explicitly skipped in this initial
+R5 campaign: the new WP/AdaLN/halo and continuation paths lack their required
+matched Q0, all-rank NZ and human acceptance chain. Existing Phase9 gates remain
+intact; the benchmark agent must not implement or debug that path to fill a slot.
+Packed exchange and TileBatch8 are excluded from this reduced campaign.
 
 ## Consolidated results and quality review
 

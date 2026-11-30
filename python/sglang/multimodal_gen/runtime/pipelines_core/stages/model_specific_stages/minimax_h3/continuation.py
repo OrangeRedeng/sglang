@@ -54,8 +54,8 @@ def plan_continuation_windows(total, window, overlap):
         type(v) is not int or v < 5 or v % 17 != 5 for v in (total, window, overlap)
     ):
         raise ValueError("Latent continuation requires integer 17n+5 AV frame grids")
-    if not 107 <= window <= 345 or overlap >= window:
-        raise ValueError("Continuation window must be 107..345 and exceed overlap")
+    if not 90 <= window <= 345 or overlap >= window:
+        raise ValueError("Continuation window must be 90..345 and exceed overlap")
     stop = min(total, window)
     result = [ContinuationWindow(0, stop, 0)]
     while stop < total:
