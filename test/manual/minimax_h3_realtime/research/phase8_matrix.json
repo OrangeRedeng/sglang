@@ -1,0 +1,35 @@
+{
+  "sources": {
+    "wp": "696b7287fa2dd1cd00e946219d694debded1d2c0",
+    "int8": "6d19984e45d140b99e10a90296b0bd0ca7556389",
+    "rgb": "168430eff6a5ea621119f99e276cc6d0385aca71",
+    "latent": "e5805f90f60bdc8acb6bd1a996f9de47fb0a7709",
+    "a5": "a74b82ca45cdea7bdc16053b4be0f45562436785"
+  },
+  "cases": {
+    "A3-W2-WP1": {"source":"wp","case":"W2","windows":2},
+    "A3-W2-WP2": {"source":"wp","case":"W2","windows":2,"env":{"SGLANG_H3_WINDOW_PARALLEL":"2","H3_SP_SIZE":"4"}},
+    "A3-W3-WP1": {"source":"wp","case":"W3","windows":3},
+    "A3-W3-WP2": {"source":"wp","case":"W3","windows":3,"env":{"SGLANG_H3_WINDOW_PARALLEL":"2","H3_SP_SIZE":"4"}},
+    "A3-W3-15": {"source":"wp","case":"W3","windows":3,"env":{"SGLANG_H3_WINDOW_OVERLAP":"0.15"}},
+    "A3-Q0-ND": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q0","SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT":"1"}},
+    "A3-Q0-NZ": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q0"}},
+    "A3-FC2-ND": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q3","SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT":"1"}},
+    "A3-FC2-NZ": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q3"}},
+    "A3-FUSED-ND": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q3","SGLANG_NPU_DISABLE_ACL_FORMAT_WEIGHT":"1","SGLANG_H3_NPU_SWIGLU_QUANT":"1"}},
+    "A3-FUSED-NZ": {"source":"int8","case":"B0","env":{"H3_QUANT_CASE":"Q3","SGLANG_H3_NPU_SWIGLU_QUANT":"1"}},
+    "A3-RGB-CONTROL": {"source":"rgb","case":"B0"},
+    "A3-RGB3": {"source":"rgb","case":"B0","rgb":true},
+    "A3-LATENT-CONTROL": {"source":"latent","case":"B0"},
+    "A3-LATENT3": {"source":"latent","case":"B0","env":{"SGLANG_H3_LATENT_CONTINUATION":"1","SGLANG_H3_CONTINUATION_WINDOW_FRAMES":"141","SGLANG_H3_CONTINUATION_OVERLAP_FRAMES":"22"}},
+    "A5-D0": {"source":"a5","case":"B0"},
+    "A5-0": {"source":"a5","case":"B0","sparse":true},
+    "A5-1": {"source":"a5","case":"B0","sparse":true,"rgb":true},
+    "A5-2": {"source":"a5","case":"W3","windows":3},
+    "A5-3": {"source":"a5","case":"W3","windows":3,"sparse":true},
+    "A5-4": {"source":"a5","case":"W3","windows":3,"sparse":true,"env":{"SGLANG_H3_WINDOW_OVERLAP":"0.15"}},
+    "A5-D15": {"source":"a5","case":"W3","windows":3,"env":{"SGLANG_H3_WINDOW_OVERLAP":"0.15"}},
+    "A5-SLLL": {"source":"a5","case":"W3","windows":3,"sparse":true,"policy":"GLLL","skip":[0,3]},
+    "A5-LLLS": {"source":"a5","case":"W3","windows":3,"sparse":true,"policy":"LLLG","skip":[3,0]}
+  }
+}
