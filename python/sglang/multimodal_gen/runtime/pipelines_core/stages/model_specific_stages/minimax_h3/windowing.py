@@ -3,10 +3,14 @@
 
 from dataclasses import dataclass
 import math
+import os
 
 import torch
 
 from sglang.multimodal_gen.runtime.utils.profiler import maybe_record_function
+from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
+
+logger = init_logger(__name__)
 
 from .denoise_loop import MiniMaxH3DenoiseBranch
 from .packed_sequence import minimax_h3_packed_sequence
@@ -286,9 +290,30 @@ class WindowPredictions:
         *,
         profile=False,
         diagnostics=None,
+        execution_id=None,
     ):
+        group = None
+        if os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1") == "2":
+            from sglang.multimodal_gen.runtime.distributed.parallel_state import (
+                get_cfg_group,
+                get_tp_group,
+                get_sp_group,
+            )
+
+            group = get_cfg_group()
+            if group.world_size != 2:
+                raise ValueError("H3 WP2 requires two resident execution groups")
+            leader = (
+                get_tp_group().rank_in_group == 0 and get_sp_group().rank_in_group == 0
+            )
+        local_error = None
         outputs = []
         for index, window in enumerate(self.windows):
+            if group is not None and (
+                index % 2 != group.rank_in_group or local_error is not None
+            ):
+                outputs.append(None)
+                continue
             tag = f"h3_window_s{step}_w{index}"
             with maybe_record_function(f"{tag}_prepare", enabled=profile):
                 video_rows = video[window.video]
@@ -303,10 +328,62 @@ class WindowPredictions:
                     adaln_slot=slot,
                 )
             with maybe_record_function(f"{tag}_dit", enabled=profile):
-                v, a = forward(model, kwargs, step)
+                try:
+                    v, a = forward(model, kwargs, step)
+                except Exception as error:
+                    if group is None:
+                        raise
+                    local_error = error
+                    outputs.append(None)
+                    continue
                 if window.context is not None:
                     v = v[: window.video.stop - window.video.start]
                 outputs.append((v, a))
+                if group is not None and leader:
+                    logger.info(
+                        "H3 WP execution request=%s group=%d step=%d window=%d execution_id=%s:%d:%d",
+                        execution_id,
+                        group.rank_in_group,
+                        step,
+                        index,
+                        execution_id,
+                        step,
+                        index,
+                        main_process_only=False,
+                        local_main_process_only=False,
+                    )
+        if group is not None:
+            # Both groups finish their assigned windows before exchanging outputs.
+            # A control scalar prevents a caught forward error stranding its peer.
+            failed = group.all_reduce(
+                torch.tensor(
+                    [int(local_error is not None)],
+                    device=video.device,
+                    dtype=torch.int32,
+                )
+            )
+            if failed.item():
+                raise RuntimeError(
+                    "H3 WP2 window execution failed in a resident group"
+                ) from local_error
+            for index, window in enumerate(self.windows):
+                if outputs[index] is None:
+                    v = torch.empty(
+                        (window.video.stop - window.video.start, video.shape[-1]),
+                        device=video.device,
+                        dtype=torch.float32,
+                    )
+                    a = torch.empty(
+                        (window.audio.numel(), audio.shape[-1]),
+                        device=audio.device,
+                        dtype=torch.float32,
+                    )
+                else:
+                    v, a = (tensor.float().contiguous() for tensor in outputs[index])
+                outputs[index] = (
+                    group.broadcast(v, src=index % 2),
+                    group.broadcast(a, src=index % 2),
+                )
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):

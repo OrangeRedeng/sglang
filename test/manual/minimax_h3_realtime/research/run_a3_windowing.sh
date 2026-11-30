@@ -24,6 +24,7 @@ if [[ ${1:-} != --inside ]]; then
         SGLANG_H3_LASER_DIRECT_POSTPROCESS SGLANG_H3_NPU_FUSED_MODULATION \
         SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
+        SGLANG_H3_WINDOW_PARALLEL \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=("$key=${!key}")
@@ -153,7 +154,13 @@ fi
 ulysses=$((sp / ring))
 # TP is computed last: every override and case-specific change above may
 # still reshape devices and SP.
-tp=$((devices / sp))
+wp=${SGLANG_H3_WINDOW_PARALLEL:-1}
+if [[ ! "$wp" =~ ^[12]$ ||
+      ( "$wp" == 2 && ( "$devices" != 16 || "$sp" != 4 || "$ring" != 1 ||
+        ! "$case_id" =~ ^W[2-4]$ || "$family" != flashgen4 ) ) ]]; then
+    echo "WP2 requires 16 A3 NPUs, SP4/Ring1 and FlashGen4 W2–W4; WP1 fallback is explicit." >&2; exit 2
+fi
+tp=$((devices / (sp * wp)))
 if (( tp < 1 )); then
     echo "Topology yields an invalid TP size: devices=$devices SP=$sp." >&2
     exit 2
@@ -345,6 +352,7 @@ served_model="h3-research-$identity"
 args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --host "${H3_BIND_HOST:-127.0.0.1}" --model-type diffusion --model-variant fl2va
     --dit-cpu-offload false --num-gpus "$devices" --tp-size "$tp" --sp-degree "$sp"
+    --cfg-parallel-size "$wp"
     --ulysses-degree "$((sp / ring))" --ring-degree "$ring" --port "$port" --master-port "$master_port"
     --component-residency text_encoder=layerwise-offload
     --pin-cpu-memory "${H3_PIN_CPU_MEMORY:-true}"
@@ -352,6 +360,9 @@ args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --minimax-h3-adaln-online "${H3_ADALN_ONLINE:-false}"
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
+if [[ "$wp" == 2 ]]; then
+    args+=(--use-fsdp-inference false --dit-layerwise-offload false)
+fi
 if [[ "$family" == native50 ]]; then
     args+=(--vae-config.decoder-tile-batch 1)
 fi
@@ -365,6 +376,7 @@ if [[ -v H3_FFN_ACTIVE_FRACTION ]]; then
     args+=(--minimax-h3-ffn-active-fraction "$H3_FFN_ACTIVE_FRACTION")
 fi
 export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+if [[ "$wp" == 2 ]]; then export H3_LAUNCH_PLACEMENT="$H3_LAUNCH_PLACEMENT:WP2"; fi
 unset SGLANG_H3_QUANT_AUDIT SGLANG_H3_QUANT_CAPTURE SGLANG_H3_QUANT_REPLAY
 if [[ -v H3_QUANT_CASE ]]; then
     if [[ ( "$case_id" != B0 &&
@@ -547,6 +559,7 @@ laser_topology = dict(
     configured_padding=configured_padding,
 )
 comparison = dict(
+    window_parallel_groups=int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1")),
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in (
@@ -640,6 +653,7 @@ elif mode == "global-local":
     policy = os.getenv("SGLANG_H3_WINDOW_POLICY", "G" * global_steps + "L" * (steps - global_steps))
 window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
 evaluations = steps + ((window_count - 1) * policy.count("L") if mode in ("local", "global-local") else 0)
+wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
 explicit_rungs = os.getenv("SGLANG_H3_DENOISE_RUNGS")
 if explicit_rungs is None:
     grid = [1 - step / steps for step in range(steps + 1)]
@@ -652,15 +666,25 @@ pattern = re.compile(
 expected_ids = {sample["response"]["id"] for sample in samples if not sample["warmup"]}
 records = {}
 rank_counts = {request: {} for request in expected_ids}
+wp_records = {request: {} for request in expected_ids}
+wp_pattern = re.compile(r"H3 WP execution request=(\S+) group=(\d+) step=(\d+) window=(\d+) execution_id=(\S+)")
 execution_pattern = re.compile(
     r"H3 denoise execution request=(\S+) rank=(\d+) scheduler_updates=(\d+) dit_evaluations=(\d+)"
 )
 for line in (out / "server.log").read_text().splitlines():
+    wp_match = wp_pattern.search(line) if wp == 2 else None
+    if wp_match and wp_match[1] in expected_ids:
+        request, group, step, window, execution_id = wp_match.groups()
+        key = f"{step}:{window}"
+        if key in wp_records[request] or int(group) != int(window) % 2 or execution_id != f"{request}:{key}":
+            raise RuntimeError(f"Invalid/duplicate WP execution: {line}")
+        wp_records[request][key] = dict(group=int(group), execution_id=execution_id)
     execution = execution_pattern.search(line)
     if execution and execution[1] in rank_counts:
         request, rank, updates, nfe = execution.groups()
         rank, updates, nfe = int(rank), int(updates), int(nfe)
-        if str(rank) in rank_counts[request] or (updates, nfe) != (steps, evaluations):
+        expected_nfe = evaluations if wp == 1 else steps * len(range(rank // 8, window_count, 2))
+        if str(rank) in rank_counts[request] or (updates, nfe) != (steps, expected_nfe):
             raise RuntimeError(f"Invalid/duplicate per-rank execution counters: {line}")
         rank_counts[request][str(rank)] = dict(scheduler_updates=updates, dit_evaluations=nfe)
     match = pattern.search(line)
@@ -689,7 +713,8 @@ if os.getenv("SGLANG_H3_COUNT_BLOCKS") == "1":
             continue
         counts = ast.literal_eval(match[4])
         expected_mount = os.environ["SGLANG_CACHE_DIT_ENABLED"] == "true"
-        if match[1] in counters or int(match[2]) != evaluations or len(counts) != evaluations or min(counts) <= 0 or (match[3] == "True") != expected_mount:
+        block_evaluations = evaluations if wp == 1 else steps * len(range(0, window_count, 2))
+        if match[1] in counters or int(match[2]) != block_evaluations or len(counts) != block_evaluations or min(counts) <= 0 or (match[3] == "True") != expected_mount:
             raise RuntimeError(f"Missing or invalid physical execution counts: {line}")
         if not expected_mount and len(set(counts)) != 1:
             raise RuntimeError(f"Unexpected block skipping in the cache-off control: {line}")
@@ -704,6 +729,10 @@ visible_devices = [int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVIC
 for request, counts in rank_counts.items():
     if set(counts) != {str(rank) for rank in range(len(visible_devices))}:
         raise RuntimeError(f"Incomplete per-rank execution counters for {request}")
+    if wp == 2 and set(wp_records[request]) != {f"{step}:{window}" for step in range(steps) for window in range(window_count)}:
+        raise RuntimeError(f"Incomplete global WP executions for {request}")
+if wp == 2:
+    (out / "window_parallel.json").write_text(json.dumps(wp_records, indent=2))
 (out / "execution_counts.json").write_text(json.dumps(dict(visible_devices=visible_devices, requests=rank_counts), indent=2))
 (out / "denoise.txt").write_text("\n".join(records.values()) + "\n")
 (out / "denoise_matches.json").write_text(json.dumps(records, indent=2))

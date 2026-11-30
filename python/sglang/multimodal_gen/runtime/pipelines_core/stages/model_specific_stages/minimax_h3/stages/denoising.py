@@ -827,6 +827,41 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
         )
 
         ctx = _resolve_full_loop_context(batch)
+        wp = os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1")
+        if wp not in ("1", "2"):
+            raise ValueError("SGLANG_H3_WINDOW_PARALLEL must be 1 or 2")
+        if wp == "2":
+            from sglang.srt.hardware_backend.npu.utils import is_ascend_950
+
+            if (
+                not current_platform.is_npu()
+                or is_ascend_950()
+                or server_args.num_gpus != 16
+                or server_args.tp_size != 2
+                or server_args.sp_degree != 4
+                or server_args.ring_degree != 1
+                or server_args.dp_size != 1
+                or server_args.cfg_parallel_degree != 2
+                or server_args.use_fsdp_inference
+                or server_args.dit_cpu_offload
+                or server_args.dit_layerwise_offload
+                or os.getenv("SGLANG_H3_QUANT_METHOD", "bf16") != "bf16"
+                or ctx.plan is None
+                or ctx.plan.task != "t2va"
+                or ctx.is_ref2va
+                or ctx.keyframe is not None
+                or len(ctx.sigmas["video"]) != 5
+            ):
+                raise ValueError(
+                    "H3 WP2 requires A3 T2VA, 16 NPUs, TP2/SP4/Ring1, CFG axis 2, DP1 and four updates"
+                )
+            if (
+                not batch.is_warmup
+                and os.getenv("SGLANG_H3_WINDOW_MODE") != "global-local"
+            ):
+                raise ValueError(
+                    "H3 WP2 requires explicit local-window execution; no WP1 fallback"
+                )
 
         if not (
             current_platform.is_cuda()
@@ -1118,6 +1153,13 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 "H3 window policy needs one G/L per step and at least one L"
                             )
                     seam_policy = os.getenv("SGLANG_H3_SEAM_POLICY", "fixed")
+                    if wp == "2" and (
+                        window_policy != "LLLL"
+                        or seam_policy not in ("fixed", "shifted")
+                    ):
+                        raise ValueError(
+                            "H3 WP2 supports LLLL with fixed/shifted seams only"
+                        )
                     if seam_policy not in (
                         "fixed",
                         "shifted",
@@ -1238,6 +1280,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             audio,
                             step,
                             slot,
+                            execution_id=batch.request_id,
                             profile=current_platform.is_npu() and batch.profile,
                             diagnostics=report,
                         )
@@ -1473,7 +1516,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             "video_rows=%d audio_rows=%d window_rows=%s sigma_video=%s sigma_audio=%s",
                             mode or "native",
                             updates,
-                            evaluations,
+                            num_steps * window_count
+                            if wp == "2" and not batch.is_warmup
+                            else evaluations,
                             batch.request_id,
                             "server-warmup" if batch.is_warmup else "request",
                             window_policy or "-",
