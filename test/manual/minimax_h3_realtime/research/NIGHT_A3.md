@@ -64,3 +64,11 @@ native/replicated models; actual Laser/SP8 dispatch; full real HTTP warmup;
 all-rank counters/quant receipts; finite outputs; ffprobe AV geometry/audio at
 32kHz; seams and audio/A-V alignment; multi-seed human quality review; actual peak
 HBM (post-request npu-smi is a snapshot only). No <=15s or quality claim is made.
+
+Before any later `--run`, context also needs `memory_preflight`: exact
+`source_sha`, `manifest_sha256`, `case`, `devices` and `required_free_bytes`
+(eight positive integer budgets in mask order, including resident weights,
+components and scratch). The adapter compares every budget to live free HBM.
+Obtain validated budgets in the separately authorized device preflight; missing
+or mismatched budgets refuse launch. R4 additionally needs its detailed measured
+replica `memory_receipt`. `--describe` never probes hardware.
