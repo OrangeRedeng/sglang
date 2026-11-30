@@ -795,7 +795,14 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         f"direct full-loop denoise requires batch.extra[{required!r}]"
                     )
             plan = minimax_h3_plan_from_batch(batch)
-            if plan is not None and plan.output_modality == "image":
+            continuation = os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0")
+            if continuation not in ("0", "1"):
+                raise ValueError("SGLANG_H3_LATENT_CONTINUATION must be 0 or 1")
+            if continuation == "1" and not batch.is_warmup:
+                from ..continuation import run_latent_continuation
+
+                run_latent_continuation(self, batch, server_args)
+            elif plan is not None and plan.output_modality == "image":
                 self._run_image_loop(batch, plan, server_args)
             else:
                 self._run_full_loop(batch, server_args)
