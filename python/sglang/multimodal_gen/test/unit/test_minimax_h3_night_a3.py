@@ -120,6 +120,72 @@ def test_seam_and_grouped_same_state(kind, count, seam):
     assert len(seen) == 4 * count
 
 
-def test_group_policy_accounting():
-    for policy, expected in [("PLLL", 14), ("PRLL", 13), ("PLRL", 13)]:
-        assert sum({"P": 2, "R": 3, "L": 4}[kind] for kind in policy) == expected
+@pytest.mark.parametrize("policy,expected", [("PLLL", 14), ("PRLL", 13), ("PLRL", 13)])
+def test_grouped_step_policy_uses_four_native_updates(policy, expected):
+    from types import SimpleNamespace
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.denoise_loop import (
+        MiniMaxH3DenoiseBranch,
+        minimax_h3_denoise_loop,
+    )
+
+    packed = minimax_h3_packed_sequence(
+        text_len=3,
+        latent_t=107,
+        latent_h=4,
+        latent_w=4,
+        audio_t=603,
+        include_keyframe_cond=False,
+    )
+    embeddings = torch.zeros(3, 8)
+    sigmas = {name: [1.0, 0.7, 0.4, 0.15, 0.0] for name in ("video", "audio")}
+    positive = MiniMaxH3DenoiseBranch(
+        packed=packed,
+        text_embeddings=embeddings,
+        token_tags=packed["token_tags"],
+        device=torch.device("cpu"),
+    )
+    plans = {
+        kind: prepare_windows(
+            packed,
+            packed["token_tags"],
+            embeddings,
+            latent_shape=(107, 4, 4),
+            audio_t=603,
+            sigmas=sigmas,
+            overlap=0.08,
+            device=torch.device("cpu"),
+            window_count=4,
+            grouping=kind,
+        )
+        for kind in "LPR"
+    }
+    calls = []
+    updates = []
+
+    def forward(_model, kwargs, step):
+        calls.append(step)
+        return kwargs["x"][
+            0, kwargs["img_pos_info"]["position_ids"]
+        ].clone() * 0.25, kwargs["audio_x"][
+            0, kwargs["audio_pos_info"]["position_ids"]
+        ].clone() * 0.5
+
+    def window_forward(model, video, audio, step, slot):
+        return plans[policy[step]].predict(forward, model, video, audio, step, slot)
+
+    minimax_h3_denoise_loop(
+        model=SimpleNamespace(prepare_adaln_plans=lambda _: None),
+        model_forward=forward,
+        window_forward=window_forward,
+        window_policy=policy,
+        positive=positive,
+        keyframe_cond_rows=None,
+        initial_video_rows=torch.randn(428, 96),
+        initial_audio_rows=torch.randn(1206, 32),
+        sigmas_video=sigmas["video"],
+        sigmas_audio=sigmas["audio"],
+        device=torch.device("cpu"),
+        on_step=lambda step, *_: updates.append(step),
+    )
+    assert len(calls) == expected
+    assert updates == list(range(4))
