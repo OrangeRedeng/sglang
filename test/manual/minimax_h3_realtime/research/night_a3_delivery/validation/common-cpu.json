@@ -1,0 +1,5 @@
+{
+  "passed": 81,
+  "scope": "31 existing window regressions plus 50 generalized CPU checks; shared implementation also exercised on descendant lanes",
+  "device_tests_run": false
+}

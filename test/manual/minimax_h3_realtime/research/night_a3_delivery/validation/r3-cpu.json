@@ -1,0 +1,5 @@
+{
+  "passed": 107,
+  "scope": "CPU generalized/guided W1-W4 and cumulative AV grid tests plus existing denoise-loop unit file",
+  "device_tests_run": false
+}

@@ -1,0 +1,10 @@
+{
+  "lane": "r4",
+  "python_files": 12,
+  "embedded_python": 4,
+  "ruff": "pass",
+  "compile": "pass",
+  "bash": "pass",
+  "matrix": "PASS: 38 proposed cases, 8-device topology, static counts and frame coverage. No hardware validation.",
+  "diff_check": "pass"
+}

@@ -1,0 +1,10 @@
+{
+  "passed": 51,
+  "scope": "CPU generalized geometry, masks and missing-NZ receipt failure",
+  "additional_inherited_w8a8_suite": {
+    "passed": 18,
+    "failed": 1,
+    "reason": "Old tuple-consumer mock lacks torch_npu for the pinned NZ consumer receipt code; no runtime quant code changed"
+  },
+  "device_tests_run": false
+}

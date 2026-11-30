@@ -1,0 +1,5 @@
+{
+  "passed": 108,
+  "scope": "CPU generalized/seam/grouped-policy tests and full existing denoise-loop unit file",
+  "device_tests_run": false
+}

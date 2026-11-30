@@ -1,0 +1,6 @@
+{
+  "passed": 108,
+  "scope": "CPU generalized/WP ownership/order/failure/memory/warmup tests plus existing denoise-loop unit file",
+  "additional_note": "Broad warmup test-file import interrupted before collection; isolated warmup regression passed",
+  "device_tests_run": false
+}
