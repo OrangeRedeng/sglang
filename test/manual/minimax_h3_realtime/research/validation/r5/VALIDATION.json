@@ -1,0 +1,32 @@
+{
+  "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+  "scope": "CPU/static only",
+  "hardware_launched": false,
+  "cpu": {
+    "passed": 210,
+    "skipped": 1,
+    "skipped_reason": "sandbox prevents local socket binding",
+    "separate_local_socket_check": "1 passed with local-bind permission; no NPU access"
+  },
+  "static": {
+    "python_ast": "passed",
+    "ruff": "passed",
+    "shell_syntax": "passed",
+    "embedded_python_blocks": 5,
+    "exact_launcher_topologies": 8,
+    "diff_check": "passed",
+    "matrix_cases": 48,
+    "final_campaign_slots": 17,
+    "automated_stage_resolution_resume": "passed CPU fixture; no hardware",
+    "c4_comparability": "review required; remaining contract and saved hashes checked",
+    "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied"
+  },
+  "not_validated": [
+    "NPU numerical parity",
+    "quality",
+    "HCCL ordering on hardware",
+    "device peak HBM",
+    "performance",
+    "actual backend dispatch on the new topologies"
+  ]
+}

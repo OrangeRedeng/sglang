@@ -1,0 +1,348 @@
+{
+  "version": 1,
+  "lane": "R5",
+  "branch": "research/h3-night-a3-r5",
+  "repository": "https://github.com/OrangeRedeng/sglang",
+  "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+  "archived_adapter_port": "e8b1a08828e321b49678690cdfd2594d64757814",
+  "reported_campaign_sha": "224262fff56d6ebdf5194dd58e85e46b2c127501",
+  "campaign_ancestry_verified": false,
+  "source_provenance": "R5_SOURCE_PROVENANCE.json",
+  "source_remote_verified": true,
+  "devices": 16,
+  "soc": "Ascend910_93",
+  "legacy_devices": 8,
+  "launch_ready": false,
+  "manifest": "r5_campaign.json",
+  "manifest_sha256": "e60c2f70fc36e8f1057c46683a9029a786ac73aa7fbd1e6aa64a5928e9fe52f5",
+  "entrypoint": "r5_campaign.py",
+  "launch": "python3 \"$RESEARCH/r5_campaign.py\" --context \"$R5_ROOT/context.json\" --state \"$R5_ROOT/state.json\" --run",
+  "resume": "python3 \"$RESEARCH/r5_campaign.py\" --context \"$R5_ROOT/context.json\" --state \"$R5_ROOT/state.json\" --run --resume",
+  "report": "python3 \"$RESEARCH/r5_campaign.py\" --context \"$R5_ROOT/context.json\" --state \"$R5_ROOT/state.json\" --report",
+  "supported_topologies": [
+    {
+      "id": "TP1SP8WP2",
+      "config": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 2
+      }
+    },
+    {
+      "id": "TP8SP1WP2",
+      "config": {
+        "tp": 8,
+        "sp": 1,
+        "wp": 2
+      }
+    },
+    {
+      "id": "TP2SP4WP2",
+      "config": {
+        "tp": 2,
+        "sp": 4,
+        "wp": 2
+      }
+    },
+    {
+      "id": "TP1SP4WP4",
+      "config": {
+        "tp": 1,
+        "sp": 4,
+        "wp": 4
+      }
+    },
+    {
+      "id": "TP4SP1WP4",
+      "config": {
+        "tp": 4,
+        "sp": 1,
+        "wp": 4
+      }
+    },
+    {
+      "id": "TP2SP2WP4",
+      "config": {
+        "tp": 2,
+        "sp": 2,
+        "wp": 4
+      }
+    }
+  ],
+  "supported_policies": [
+    "LLLL",
+    "PLLL",
+    "PRLL",
+    "PLRL",
+    "PLLR",
+    "PPLL",
+    "GPLL"
+  ],
+  "supported_window_counts": [
+    "2444",
+    "2244",
+    "2448",
+    "4442",
+    "1444"
+  ],
+  "halo_blend_pairs": [
+    [
+      0.15,
+      0.05
+    ],
+    [
+      0.25,
+      0.05
+    ]
+  ],
+  "schedules": "independent four-step AV halo/blend and ordinary overlap schedules",
+  "anchors": "optional same-sigma AV context, excluded from prediction updates",
+  "communication": "Reference AV broadcasts in final campaign; packed implementation independently gated and excluded from this 17-slot manifest",
+  "validation": {
+    "source_sha": "0d320e607029577caa50f84fcaa76c6a788591b4",
+    "scope": "CPU/static only",
+    "hardware_launched": false,
+    "cpu": {
+      "passed": 210,
+      "skipped": 1,
+      "skipped_reason": "sandbox prevents local socket binding",
+      "separate_local_socket_check": "1 passed with local-bind permission; no NPU access"
+    },
+    "static": {
+      "python_ast": "passed",
+      "ruff": "passed",
+      "shell_syntax": "passed",
+      "embedded_python_blocks": 5,
+      "exact_launcher_topologies": 8,
+      "diff_check": "passed",
+      "matrix_cases": 48,
+      "final_campaign_slots": 17,
+      "automated_stage_resolution_resume": "passed CPU fixture; no hardware",
+      "c4_comparability": "review required; remaining contract and saved hashes checked",
+      "context_preparation": "original artifacts unchanged; prompt copied once; no memory budgets supplied"
+    },
+    "not_validated": [
+      "NPU numerical parity",
+      "quality",
+      "HCCL ordering on hardware",
+      "device peak HBM",
+      "performance",
+      "actual backend dispatch on the new topologies"
+    ]
+  },
+  "blockers": [
+    "Operator checkpoint/prompt/allocation verification and bounded-probe authorization required",
+    "Each exact contract requires real observed memory receipts and an approved startup/headroom policy",
+    "New topologies, ownership, backend dispatch and quality require target validation",
+    "Human quality acceptance remains separate from performance selection",
+    "Optional R5 protected INT8 skipped without matched BF16/Q0/NZ/human acceptance chain"
+  ],
+  "deferred": [
+    "boundary bridges",
+    "adaptive bridges",
+    "nested SP transitions",
+    "dynamic TP and weight redistribution"
+  ],
+  "historical_measures": {
+    "basis": "user-reported Phase9 observations; full matching receipts not supplied here; not imported as R5 results",
+    "e2e_s": {
+      "Native": 46.45,
+      "W2": 33.4,
+      "W3": 26.64,
+      "W4": 24.32,
+      "W5": 23.41,
+      "W6": 22.57,
+      "W8": 21.99
+    },
+    "W8_LLLL_quality": "rejected",
+    "online_adaln_observed_GiB": {
+      "before": 60.1,
+      "after": 49.6
+    },
+    "memory_transferability": "TP2 observation is not TP1 admission"
+  },
+  "max_new_configurations": 17,
+  "screening": {
+    "http_warmup": 1,
+    "measured_requests": 1
+  },
+  "finalists": {
+    "distinct": 3,
+    "measured_requests": 3,
+    "additional_configurations": false
+  },
+  "campaign_cases": [
+    {
+      "stage": 1,
+      "id": "TP1SP8WP2",
+      "config": {
+        "tp": 1,
+        "sp": 8,
+        "wp": 2
+      }
+    },
+    {
+      "stage": 1,
+      "id": "TP8SP1WP2",
+      "config": {
+        "tp": 8,
+        "sp": 1,
+        "wp": 2
+      }
+    },
+    {
+      "stage": 1,
+      "id": "TP2SP4WP2",
+      "config": {
+        "tp": 2,
+        "sp": 4,
+        "wp": 2
+      }
+    },
+    {
+      "stage": 1,
+      "id": "TP1SP4WP4",
+      "config": {
+        "tp": 1,
+        "sp": 4,
+        "wp": 4
+      }
+    },
+    {
+      "stage": 1,
+      "id": "TP4SP1WP4",
+      "config": {
+        "tp": 4,
+        "sp": 1,
+        "wp": 4
+      }
+    },
+    {
+      "stage": 1,
+      "id": "TP2SP2WP4",
+      "config": {
+        "tp": 2,
+        "sp": 2,
+        "wp": 4
+      }
+    },
+    {
+      "stage": 2,
+      "id": "C4",
+      "config": {
+        "kind": "continuation",
+        "chunk_frames": 107,
+        "guide_frames": 22,
+        "tp": 2,
+        "sp": 8,
+        "wp": 1,
+        "tile_batch": 2
+      }
+    },
+    {
+      "stage": 2,
+      "id": "C5",
+      "config": {
+        "kind": "continuation",
+        "chunk_frames": 90,
+        "guide_frames": 22,
+        "tp": 2,
+        "sp": 8,
+        "wp": 1,
+        "tile_batch": 2
+      }
+    },
+    {
+      "stage": 3,
+      "id": "H15",
+      "config": {
+        "video_halo": ".15",
+        "video_blend": ".05"
+      }
+    },
+    {
+      "stage": 3,
+      "id": "H25",
+      "config": {
+        "video_halo": ".25",
+        "video_blend": ".05"
+      }
+    },
+    {
+      "stage": 3,
+      "id": "PRLL",
+      "config": {
+        "policy": "PRLL"
+      }
+    },
+    {
+      "stage": 3,
+      "id": "PLLR",
+      "config": {
+        "policy": "PLLR"
+      }
+    },
+    {
+      "stage": 3,
+      "id": "V2444",
+      "config": {
+        "counts": "2444"
+      }
+    },
+    {
+      "stage": 3,
+      "id": "ANCHOR",
+      "config": {
+        "anchors": true
+      }
+    },
+    {
+      "stage": 4,
+      "id": "INT8",
+      "config": {},
+      "unsupported": "R5 WP and continuation protected INT8 remain unsupported without the existing matched Q0/NZ and human acceptance chain. Skip safely; never bypass gates."
+    },
+    {
+      "stage": 4,
+      "id": "TILE4",
+      "config": {
+        "tile_batch": 4
+      }
+    },
+    {
+      "stage": 4,
+      "id": "COMBINED",
+      "config": {}
+    }
+  ],
+  "latent_continuation": [
+    {
+      "id": "C4",
+      "frames_per_chunk": 107,
+      "guide_overlap": 22,
+      "chunks": 4,
+      "tp": 2,
+      "sp": 8,
+      "wp": 1
+    },
+    {
+      "id": "C5",
+      "frames_per_chunk": 90,
+      "guide_overlap": 22,
+      "chunks": 5,
+      "tp": 2,
+      "sp": 8,
+      "wp": 1
+    }
+  ],
+  "excluded": [
+    "TP1/SP16",
+    "TP16/SP1",
+    "C6",
+    "C8",
+    "guide overlap above22",
+    "W8 LLLL",
+    "new hierarchical combinations",
+    "dynamic SP group switching"
+  ]
+}
