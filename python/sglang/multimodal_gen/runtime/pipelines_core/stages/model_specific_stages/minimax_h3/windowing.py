@@ -90,11 +90,18 @@ def prepare_windows(
             )
             for start, stop in video_ranges
         )
-        if not (
-            0 < ranges[1][2] < ranges[0][3] < ranges[2][2] < ranges[1][3] < audio_t
-        ):
+        audio_edges = (
+            [0]
+            + [
+                edge
+                for left, right in zip(ranges, ranges[1:])
+                for edge in (right[2], left[3])
+            ]
+            + [audio_t]
+        )
+        if any(left >= right for left, right in zip(audio_edges, audio_edges[1:])):
             raise ValueError(
-                "Three H3 windows need overlapping audio and positive exclusive regions"
+                "H3 windows need positive exclusive audio regions and disjoint seams"
             )
         video_ramp = tuple(
             _ramp(left[1] - right[0], device).repeat_interleave(frame_rows)
