@@ -1,0 +1,10 @@
+................s....................................................... [ 34%]
+........................................................................ [ 68%]
+...................................................................      [100%]
+=============================== warnings summary ===============================
+python/sglang/srt/layers/quantization/awq/awq.py:53
+  /home/orangeredeng/code/H3_Ascend_Phase9/sglang-h3-night-r5/python/sglang/srt/layers/quantization/awq/awq.py:53: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+210 passed, 1 skipped, 1 warning in 10.92s
