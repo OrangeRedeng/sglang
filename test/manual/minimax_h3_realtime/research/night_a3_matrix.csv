@@ -1,0 +1,35 @@
+id,lane,priority,chunks,windows,tp,sp,wp,policy,precision,overlap,chunk_frames,guide_frames,expected_updates,expected_logical_forwards,duration_s,gate,note
+B00,R1,required,1,1,2,4,1,LLLL,BF16,,,,4,4,15,A3 preflight,Native SP4 control
+B01,R1,required,1,1,1,8,1,LLLL,BF16,,,,4,4,15,SP8 memory and Laser dispatch,Native SP8 control
+B02,R1,required,1,3,2,4,1,LLLL,BF16,.08,,,4,12,15,B00 or independent memory preflight,W3 SP4
+B03,R1,required,1,3,1,8,1,LLLL,BF16,.08,,,4,12,15,SP8 verified,W3 SP8
+G02,R1,required,1,2,1,8,1,LLLL,BF16,.08,,,4,8,15,SP8; N-window geometry static pass,W2 legacy overlap calibrated
+G04,R1,required,1,4,1,8,1,LLLL,BF16,.08,,,4,16,15,SP8; N-window geometry static pass,Shifted windows
+G05,R1,required,1,5,1,8,1,LLLL,BF16,.08,,,4,20,15,SP8; N-window geometry static pass,Shifted windows
+G06,R1,required,1,6,1,8,1,LLLL,BF16,.08,,,4,24,15,SP8; N-window geometry static pass,Shifted windows
+G08,R1,required,1,8,1,8,1,LLLL,BF16,.08,,,4,32,15,SP8; N-window geometry static pass,Shifted windows
+C02,R1,required,2,1,1,8,1,LLLL,BF16,,"192,192",22,8,8,15,Latent BF16 path,One final decode
+C03,R1,required,3,1,1,8,1,LLLL,BF16,,"141,141,124",22,12,12,15,Latent BF16 path,One final decode
+C04,R1,required,4,1,1,8,1,LLLL,BF16,,"107,107,107,107",22,16,16,15,Latent BF16 path,One final decode
+C06,R1,optional,6,1,1,8,1,LLLL,BF16,,"90,73,73,73,73,90",22,24,24,15,Latent BF16 path; small geometry validation,One final decode
+Q02,R1,required,1,best_w,1,8,1,LLLL,Q2_W8A8,.08,,,4,,15,Best SP8 Wn matched Q0 map; actual NZ,Middle FFN
+Q03,R1,conditional,1,best_w,1,8,1,LLLL,Q3_W8A8,.08,,,4,,15,Q2 dispatch/quality acceptable; explicit allowlist,Middle FFN+attention linears
+O05,R1,optional,1,best_w,1,8,1,LLLL,BF16,.05,,,4,,15,Best BF16 SP8 Wn,Matched overlap sweep
+O15,R1,optional,1,best_w,1,8,1,LLLL,BF16,.15,,,4,,15,Best BF16 SP8 Wn,Matched overlap sweep
+S01,R2,required,1,4,1,8,1,LLLL,BF16,.08,,,4,16,15,G04 or matched branch control,Cosine; same geometry
+S02,R2,required,1,4,1,8,1,LLLL,BF16,halo.15/blend.05,,,4,16,15,Generalized fusion and explicit halo units,Independent halo
+S03,R2,required,1,4,1,8,1,PLLL,BF16,.08,,,4,14,15,W4 grouped planner verified,Full DiT grouping
+S04,R2,required,1,4,1,8,1,PRLL,BF16,.08,,,4,13,15,W4 grouped planner verified,Full DiT grouping
+S05,R2,required,1,4,1,8,1,PLRL,BF16,.08,,,4,13,15,W4 grouped planner verified,Full DiT grouping
+S06,R2,optional,1,4,1,8,1,LLLL+B,BF16,.08,,,4,17,15,Bridge static contract,One bridge on step2; same sigma
+H22,R3,required,2,2,1,8,1,LLLL,BF16,.08,"192,192",22,8,16,15,Hybrid guide/target mask and W1 parity,One final decode
+H23,R3,required,2,3,1,8,1,LLLL,BF16,.08,"192,192",22,8,24,15,Hybrid guide/target mask and W1 parity,One final decode
+H32,R3,required,3,2,1,8,1,LLLL,BF16,.08,"141,141,124",22,12,24,15,Hybrid guide/target mask and W1 parity,One final decode
+H24,R3,optional,2,4,1,8,1,LLLL,BF16,.08,"192,192",22,8,32,15,Hybrid guide/target mask and W1 parity,One final decode
+H42,R3,optional,4,2,1,8,1,LLLL,BF16,.08,"107,107,107,107",22,16,32,15,Hybrid guide/target mask and W1 parity,One final decode
+P21,R4,required,1,4,1,4,2,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P22,R4,conditional,1,4,2,2,2,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P41,R4,conditional,1,4,1,2,4,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P42,R4,optional,1,4,2,1,4,LLLL,BF16,.08,,,4,16,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P48,R4,optional,1,8,1,2,4,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+P88,R4,optional,1,8,1,1,8,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
