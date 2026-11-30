@@ -23,6 +23,34 @@
     "P26",
     "P28",
     "P2PRLL",
-    "P2PLRL"
-  ]
+    "P2PLRL",
+    "A3OFF",
+    "A3ON",
+    "A4OFF",
+    "A4ON",
+    "T04",
+    "T08",
+    "P12",
+    "P46"
+  ],
+  "case_env": {
+    "A3OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A3ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "A4OFF": {
+      "H3_ADALN_ONLINE": "false"
+    },
+    "A4ON": {
+      "H3_ADALN_ONLINE": "true"
+    },
+    "T04": {
+      "H3_TILE_BATCH": "4"
+    },
+    "T08": {
+      "H3_TILE_BATCH": "8"
+    }
+  }
 }

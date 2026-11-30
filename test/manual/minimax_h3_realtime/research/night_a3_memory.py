@@ -1,46 +1,44 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Validate measured BF16 replica budgets before WP server admission."""
+"""Require measured all-rank memory evidence and explicit budget review."""
 
 import argparse
 import json
+import os
+from pathlib import Path
+
+from night_a3_contract import digest
 
 
 def validate(receipt, source, checkpoint, devices, tp, sp, wp):
-    expected = dict(
-        source_sha=source,
-        manifest_sha256=checkpoint,
-        devices=devices,
-        tp=tp,
-        sp=sp,
-        wp=wp,
-        precision="BF16",
-        basis="measured_allocations",
-    )
-    if any(receipt.get(key) != value for key, value in expected.items()):
-        raise ValueError("WP memory receipt identity/topology/measurement mismatch")
-    ranks = receipt["ranks"]
-    if len(ranks) != 8 or {row["device"] for row in ranks} != set(devices):
-        raise ValueError("Require budgets for all eight allocated devices")
-    budgets = {}
-    for row in ranks:
-        values = [
-            row[key]
-            for key in (
-                "dit_resident_bytes",
-                "other_resident_bytes",
-                "scratch_budget_bytes",
-                "free_bytes",
-            )
-        ]
-        if (
-            any(type(x) is not int or x <= 0 for x in values)
-            or sum(values[:3]) >= values[3]
-        ):
-            raise ValueError(
-                "Insufficient measured free HBM or missing resident/scratch budget"
-            )
-        budgets[row["device"]] = sum(values[:3])
-    return budgets
+    recipe = receipt["contract"]
+    if (
+        recipe["source_sha"] != source
+        or recipe["manifest_sha256"] != checkpoint
+        or recipe["devices"] != devices
+        or (recipe["tp"], recipe["sp"], recipe["wp"]) != (tp, sp, wp)
+        or recipe["precision"] != "BF16"
+        or receipt.get("basis") != "observed_full_request"
+        or receipt.get("contract_sha256") != digest(recipe)
+        or {row["rank"] for row in receipt["ranks"]} != set(range(8))
+        or len(receipt["ranks"]) != 8
+    ):
+        raise ValueError(
+            "Memory receipt source/topology/precision/measurement mismatch"
+        )
+    review = receipt.get("budget_review") or {}
+    observed = receipt["observed_required_free_bytes"]
+    budgets = review.get("required_free_bytes", [])
+    if (
+        not review.get("reviewer")
+        or len(budgets) != 8
+        or len(observed) != 8
+        or any(type(x) is not int or x <= 0 for x in observed + budgets)
+        or any(a > b for a, b in zip(observed, budgets))
+    ):
+        raise ValueError(
+            "Measured lower bounds need explicit reviewed budgets; never infer safe budgets"
+        )
+    return dict(zip(devices, budgets))
 
 
 if __name__ == "__main__":
@@ -49,9 +47,10 @@ if __name__ == "__main__":
         parser.add_argument(name)
     parser.add_argument("--check-live", action="store_true")
     args = parser.parse_args()
+    receipt = json.loads(Path(args.receipt).read_text())
     devices = list(map(int, args.devices.split(",")))
     budgets = validate(
-        json.load(open(args.receipt)),
+        receipt,
         args.source,
         args.checkpoint,
         devices,
@@ -59,18 +58,14 @@ if __name__ == "__main__":
         int(args.sp),
         int(args.wp),
     )
+    if receipt["contract"] != json.loads(os.environ["SGLANG_H3_NIGHT_CONTRACT"]):
+        raise ValueError("Memory receipt runtime contract mismatch")
     if args.check_live:
-        import torch
-        import torch_npu  # noqa: F401
+        from night_a3_run import device_state
 
-        if torch.npu.device_count() != 8:
-            raise ValueError("WP requires exactly eight visible A3 NPUs")
-        for local, physical in enumerate(devices):
-            if not torch.npu.get_device_name(local).startswith("Ascend910_93"):
-                raise ValueError("WP only supports Ascend A3")
-            free, _ = torch.npu.mem_get_info(local)
-            if free <= budgets[physical]:
-                raise ValueError(
-                    f"WP residency/scratch budget exceeds live free HBM on {physical}"
-                )
+        states = device_state(os.environ.copy())
+        if any(
+            row["free_bytes"] <= budgets[device] for row, device in zip(states, devices)
+        ):
+            raise ValueError("Live free HBM is below reviewed admission")
     print(json.dumps(budgets))

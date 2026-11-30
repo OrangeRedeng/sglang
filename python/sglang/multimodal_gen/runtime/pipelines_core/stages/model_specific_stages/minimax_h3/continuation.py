@@ -346,6 +346,25 @@ def run_latent_continuation(stage, batch, server_args):
             audio_t=ctx.audio_t * 2,
             audio_channel=2,
         )
+        if os.getenv("SGLANG_H3_NIGHT_AUDIT"):
+            from .night_a3_audit import write
+
+            write(
+                "geometry",
+                batch.request_id,
+                dict(
+                    geometry=dict(
+                        chunks=[
+                            {
+                                key: value
+                                for key, value in row.items()
+                                if key not in ("blocks_per_forward",)
+                            }
+                            for row in receipts
+                        ]
+                    )
+                ),
+            )
         batch.extra["minimax_h3_continuation_receipt"] = receipts
         logger.info(
             "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",

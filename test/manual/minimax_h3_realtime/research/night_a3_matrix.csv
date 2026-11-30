@@ -37,3 +37,11 @@ P26,R4,required,1,6,1,4,2,LLLL,BF16,.08,,,4,24,15,Actual 8-device WP implementat
 P28,R4,required,1,8,1,4,2,LLLL,BF16,.08,,,4,32,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
 P2PRLL,R4,required,1,4,1,4,2,PRLL,BF16,.08,,,4,13,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
 P2PLRL,R4,required,1,4,1,4,2,PLRL,BF16,.08,,,4,13,15,Actual 8-device WP implementation + memory + ownership,No TP/SP across replicas
+A3OFF,R1,required,1,3,1,8,1,LLLL,BF16,.08,,,4,12,15,SP8; N-window geometry static pass,Matched online AdaLN OFF
+A3ON,R1,required,1,3,1,8,1,LLLL,BF16,.08,,,4,12,15,SP8; N-window geometry static pass,Matched online AdaLN ON
+A4OFF,R1,required,1,4,1,8,1,LLLL,BF16,.08,,,4,16,15,SP8; N-window geometry static pass,Matched online AdaLN OFF
+A4ON,R1,required,1,4,1,8,1,LLLL,BF16,.08,,,4,16,15,SP8; N-window geometry static pass,Matched online AdaLN ON
+T04,R1,required,1,best_w,1,8,1,LLLL,BF16,.08,,,4,,15,Matched BF16 SP8 candidate; effective local tile count and new memory admission,TileBatch 4
+T08,R1,required,1,best_w,1,8,1,LLLL,BF16,.08,,,4,,15,Matched BF16 SP8 candidate; effective local tile count and new memory admission,TileBatch 8
+P12,R4,required,1,2,1,4,2,LLLL,BF16,.08,,,4,8,15,Measured WP memory admission and all-rank ownership,Balanced/near-balanced conditional WP
+P46,R4,required,1,6,1,2,4,LLLL,BF16,.08,,,4,24,15,Measured WP memory admission and all-rank ownership,Balanced/near-balanced conditional WP

@@ -1191,7 +1191,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         window_policy not in ("LLLL", "PLRL", "PRLL")
                         or seam_policy not in ("fixed", "shifted")
                         or (window_policy != "LLLL" and (wp != 2 or window_count != 4))
-                        or window_count % wp
+                        or (window_count % wp and (window_count, wp) != (6, 4))
                     ):
                         raise ValueError(
                             "WP requires balanced LLLL or fixed WP2 W4 PLRL/PRLL"
@@ -1487,6 +1487,34 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     progress_bar.update()
                     if not batch.is_warmup:
                         self.step_profile()
+
+                if os.getenv("SGLANG_H3_NIGHT_AUDIT") and not batch.is_warmup:
+                    from ..night_a3_audit import plan_geometry, write
+
+                    write(
+                        "geometry",
+                        batch.request_id,
+                        dict(
+                            geometry=dict(
+                                native_shape=[
+                                    ctx.latent_t,
+                                    ctx.latent_h,
+                                    ctx.latent_w,
+                                    ctx.audio_t,
+                                ],
+                                step_policy=window_policy or "G" * num_steps,
+                                plans={
+                                    str(key): plan_geometry(value, window_count)
+                                    for key, value in plans.items()
+                                }
+                                if windows is not None
+                                else {},
+                                shifted_step_offsets=[0, offsets[1], offsets[2], 0]
+                                if windows is not None and len(offsets) == 3
+                                else [0] * num_steps,
+                            )
+                        ),
+                    )
 
                 video_rows, audio_rows = minimax_h3_denoise_loop(
                     model=model,

@@ -62,11 +62,12 @@ def test_empty_and_triple_geometry_rejected():
             n_window_ranges(*args)
 
 
-def test_eight_device_mask_rejected_before_source_or_manifest():
+def test_eight_device_mask_rejected_before_source_or_manifest(monkeypatch):
     path = (
         Path(__file__).resolve().parents[5]
         / "test/manual/minimax_h3_realtime/research/night_a3_case.py"
     )
+    monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location("night_a3_case", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -129,8 +130,9 @@ def test_wp_memory_admission_checks_all_devices_and_live_budget():
     )
     sys.path.insert(0, str(research))
     from night_a3_memory import validate
+    from night_a3_contract import digest
 
-    receipt = dict(
+    recipe = dict(
         source_sha="source",
         manifest_sha256="model",
         devices=list(range(8)),
@@ -138,29 +140,28 @@ def test_wp_memory_admission_checks_all_devices_and_live_budget():
         sp=4,
         wp=2,
         precision="BF16",
-        basis="measured_allocations",
-        ranks=[
-            dict(
-                device=i,
-                dit_resident_bytes=600,
-                other_resident_bytes=100,
-                scratch_budget_bytes=100,
-                free_bytes=1000,
-            )
-            for i in range(8)
-        ],
+    )
+    receipt = dict(
+        contract=recipe,
+        contract_sha256=digest(recipe),
+        basis="observed_full_request",
+        observed_required_free_bytes=[700] * 8,
+        budget_review=dict(reviewer="operator", required_free_bytes=[800] * 8),
+        ranks=[dict(rank=i, physical_device=i) for i in range(8)],
     )
     assert validate(receipt, "source", "model", list(range(8)), 1, 4, 2) == {
         i: 800 for i in range(8)
     }
-    for mutation in ["source", "rank", "budget"]:
+    for mutation in ["source", "rank", "budget", "unreviewed"]:
         bad = deepcopy(receipt)
         if mutation == "source":
-            bad["source_sha"] = "other"
+            bad["contract"]["source_sha"] = "other"
         elif mutation == "rank":
             bad["ranks"].pop()
+        elif mutation == "unreviewed":
+            bad["budget_review"] = None
         else:
-            bad["ranks"][7]["free_bytes"] = 799
+            bad["budget_review"]["required_free_bytes"][7] = 699
         with pytest.raises(ValueError):
             validate(bad, "source", "model", list(range(8)), 1, 4, 2)
 
