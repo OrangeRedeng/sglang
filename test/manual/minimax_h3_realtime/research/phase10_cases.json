@@ -1,0 +1,595 @@
+{
+  "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+  "package": "chunking-quality",
+  "contract": {
+    "devices": 16,
+    "soc": "Ascend910_93",
+    "tp": 2,
+    "sp": 8,
+    "ulysses": 8,
+    "ring": 1,
+    "frames": 362,
+    "width": 1344,
+    "height": 768,
+    "fps": 24,
+    "audio": "complete native 32kHz",
+    "precision": "bf16",
+    "schedule": "FlashGen4, four native updates, rungs 1000/700/400/150",
+    "vae": "inherited LightVAE12, unchanged",
+    "checkpoint": "restore exact manifest and verification receipt; not available locally",
+    "backend": "restore exact H3_ATTENTION_BACKEND from current serving receipt",
+    "prompt": "restore exact Phase7 ledger prompt",
+    "seed": 1101,
+    "quality": "quality_pending"
+  },
+  "cases": [
+    {
+      "id": "C2-A0-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "192",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 8,
+      "expected_forwards": 8,
+      "rgb_ranges": [
+        [
+          0,
+          192
+        ],
+        [
+          170,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        57,
+        57
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          320
+        ],
+        [
+          283,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C3-A0-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "rgb_ranges": [
+        [
+          0,
+          141
+        ],
+        [
+          119,
+          260
+        ],
+        [
+          238,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        42,
+        42,
+        37
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          235
+        ],
+        [
+          198,
+          433
+        ],
+        [
+          397,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C4-A0-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "107",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 16,
+      "expected_forwards": 16,
+      "rgb_ranges": [
+        [
+          0,
+          107
+        ],
+        [
+          85,
+          192
+        ],
+        [
+          170,
+          277
+        ],
+        [
+          255,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        32,
+        32,
+        32,
+        32
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          178
+        ],
+        [
+          142,
+          320
+        ],
+        [
+          283,
+          462
+        ],
+        [
+          425,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C5-A0-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "90",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 20,
+      "expected_forwards": 20,
+      "rgb_ranges": [
+        [
+          0,
+          90
+        ],
+        [
+          68,
+          158
+        ],
+        [
+          136,
+          226
+        ],
+        [
+          204,
+          294
+        ],
+        [
+          272,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        27,
+        27,
+        27,
+        27,
+        27
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          150
+        ],
+        [
+          113,
+          263
+        ],
+        [
+          227,
+          377
+        ],
+        [
+          340,
+          490
+        ],
+        [
+          453,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C2-A0-o39",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "209",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "39",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 8,
+      "expected_forwards": 8,
+      "rgb_ranges": [
+        [
+          0,
+          209
+        ],
+        [
+          170,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        62,
+        57
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          348
+        ],
+        [
+          283,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C3-A0-o39",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "158",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "39",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "rgb_ranges": [
+        [
+          0,
+          158
+        ],
+        [
+          119,
+          277
+        ],
+        [
+          238,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        47,
+        47,
+        37
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          263
+        ],
+        [
+          198,
+          462
+        ],
+        [
+          397,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C4-A0-o39",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "124",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "39",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 16,
+      "expected_forwards": 16,
+      "rgb_ranges": [
+        [
+          0,
+          124
+        ],
+        [
+          85,
+          209
+        ],
+        [
+          170,
+          294
+        ],
+        [
+          255,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        37,
+        37,
+        37,
+        32
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          207
+        ],
+        [
+          142,
+          348
+        ],
+        [
+          283,
+          490
+        ],
+        [
+          425,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C5-A0-o39",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "107",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "39",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A0"
+      },
+      "expected_updates": 20,
+      "expected_forwards": 20,
+      "rgb_ranges": [
+        [
+          0,
+          107
+        ],
+        [
+          68,
+          175
+        ],
+        [
+          136,
+          243
+        ],
+        [
+          204,
+          311
+        ],
+        [
+          272,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        32,
+        32,
+        32,
+        32,
+        27
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          178
+        ],
+        [
+          113,
+          292
+        ],
+        [
+          227,
+          405
+        ],
+        [
+          340,
+          518
+        ],
+        [
+          453,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C3-A1-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A1"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "rgb_ranges": [
+        [
+          0,
+          141
+        ],
+        [
+          119,
+          260
+        ],
+        [
+          238,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        42,
+        42,
+        37
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          235
+        ],
+        [
+          198,
+          433
+        ],
+        [
+          397,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C3-A2-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A2"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "rgb_ranges": [
+        [
+          0,
+          141
+        ],
+        [
+          119,
+          260
+        ],
+        [
+          238,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        42,
+        42,
+        37
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          235
+        ],
+        [
+          198,
+          433
+        ],
+        [
+          397,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    },
+    {
+      "id": "C3-A3-o22",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_CONTINUATION_MEMORY": "A3"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "rgb_ranges": [
+        [
+          0,
+          141
+        ],
+        [
+          119,
+          260
+        ],
+        [
+          238,
+          362
+        ]
+      ],
+      "native_video_lengths": [
+        42,
+        42,
+        37
+      ],
+      "native_audio_ranges": [
+        [
+          0,
+          235
+        ],
+        [
+          198,
+          433
+        ],
+        [
+          397,
+          603
+        ]
+      ],
+      "committed_frames": 362
+    }
+  ],
+  "deferred": [
+    "Device checkpoint execution and complete AV blind review are pending. Single-frame video latents have a source-level packed representation; CPU tests do not prove useful trained conditioning or quality.",
+    "No audio bridge, dynamic selection, overlap56 or future references."
+  ]
+}

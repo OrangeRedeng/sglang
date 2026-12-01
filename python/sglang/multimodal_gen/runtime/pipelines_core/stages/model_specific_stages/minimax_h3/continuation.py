@@ -25,6 +25,7 @@ from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
 
 from .denoise_loop import MiniMaxH3DenoiseBranch, minimax_h3_denoise_loop
 from .packed_sequence import (
+    _video_t_grid,
     minimax_h3_packed_sequence,
     minimax_h3_packed_sequence_ref2va_blocks,
 )
@@ -121,13 +122,15 @@ def run_latent_continuation(stage, batch, server_args):
         int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
         int(os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES", "22")),
     )
-    if (
-        ctx.audio_t != _audio_t(windows[-1].stop)
-        or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop)
-    ):
+    if ctx.audio_t != _audio_t(
+        windows[-1].stop
+    ) or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop):
         raise ValueError(
             "Prepared AV grid differs from cumulative continuation coverage"
         )
+    memory_variant = os.getenv("SGLANG_H3_CONTINUATION_MEMORY", "A0")
+    if memory_variant not in ("A0", "A1", "A2", "A3"):
+        raise ValueError("Continuation memory must be A0, A1, A2 or A3")
     device = current_platform.get_local_torch_device()
     frame_rows = (ctx.latent_h // 2) * (ctx.latent_w // 2)
     noise_v = ctx.state["initial_video_rows"].reshape(ctx.latent_t, frame_rows, 96)
@@ -137,6 +140,8 @@ def run_latent_continuation(stage, batch, server_args):
     committed_v = committed_a = 0
     emb = ctx.embeddings["positive"]
     receipts = []
+    anchors = []
+    bridge_sources = []
     hooks = []
     count_blocks = os.getenv("SGLANG_H3_COUNT_BLOCKS") == "1"
     block_total = 0
@@ -206,6 +211,21 @@ def run_latent_continuation(stage, batch, server_args):
                 audio_t=a1 - a0,
             )
             guide_v = guide_a = None
+            references = []
+            if index and memory_variant != "A0":
+                references = list(anchors)
+                if memory_variant == "A3" and index >= 2:
+                    bridge = bridge_sources[index - 2]
+                    if bridge["latent_index"] < v0 and bridge["latent_index"] not in {
+                        r["latent_index"] for r in references
+                    }:
+                        references.append(bridge)
+                if len(references) > 3 or any(
+                    r["latent_index"] >= v0 for r in references
+                ):
+                    raise ValueError(
+                        "Persistent references must precede the local guide"
+                    )
             if index == 0:
                 packed = minimax_h3_packed_sequence(
                     **geometry, include_keyframe_cond=False
@@ -213,16 +233,39 @@ def run_latent_continuation(stage, batch, server_args):
             else:
                 guide_v = clean_v[v0:committed_v].reshape(-1, 96)
                 guide_a = clean_a[:, a0:committed_a].reshape(-1, 32)
+                if references:
+                    guide_v = torch.cat(
+                        [
+                            *(
+                                clean_v[r["latent_index"]].reshape(-1, 96)
+                                for r in references
+                            ),
+                            guide_v,
+                        ]
+                    )
                 packed = minimax_h3_packed_sequence_ref2va_blocks(
                     **geometry,
                     ref_blocks=[
+                        *[
+                            dict(
+                                kind="latent_anchor",
+                                latent_t=1,
+                                latent_h=ctx.latent_h,
+                                latent_w=ctx.latent_w,
+                                ref_audio_t=0,
+                                absolute_temporal_position=r[
+                                    "absolute_temporal_position"
+                                ],
+                            )
+                            for r in references
+                        ],
                         dict(
                             kind="latent_guide",
                             latent_t=overlap_v,
                             latent_h=ctx.latent_h,
                             latent_w=ctx.latent_w,
                             ref_audio_t=overlap_a,
-                        )
+                        ),
                     ],
                     temporal_offset=window.start * (40.0 / 24.0),
                 )
@@ -292,7 +335,47 @@ def run_latent_continuation(stage, batch, server_args):
             target_a = audio[positive.audio_target_slice].reshape(2, a1 - a0, 32)
             clean_v[committed_v : v0 + vt].copy_(target_v[overlap_v:])
             clean_a[:, committed_a:a1].copy_(target_a[:, overlap_a:])
+            previous_v = committed_v
             committed_v, committed_a = v0 + vt, a1
+            if memory_variant != "A0":
+                target_positions = packed["img_position_ids"][
+                    packed["img_pos"][positive.update_mask]
+                ]
+                target_times = target_positions[::frame_rows, 0]
+
+                def source(local_index, role):
+                    # Preserve the actual source grid, including its summation order.
+                    rgb_offset = round(
+                        float(_video_t_grid(vt, 0.0)[local_index]) * 3 / 5
+                    )
+                    return dict(
+                        role=role,
+                        source_chunk=index,
+                        latent_index=v0 + local_index,
+                        source_rgb_frame=window.start + rgb_offset,
+                        absolute_temporal_position=float(target_times[local_index]),
+                        shape=[frame_rows, 96],
+                        dtype=str(clean_v.dtype),
+                        clean_receipt=f"{batch.request_id}:chunk{index}:latent{v0 + local_index}:committed",
+                    )
+
+                if index == 0:
+                    # Exclude the tail used only as the next chunk's overlap guide.
+                    tail = (
+                        minimax_h3_video_latent_t(windows[1].overlap)
+                        if len(windows) > 1
+                        else 0
+                    )
+                    available = vt - tail
+                    if available < 3:
+                        raise ValueError(
+                            "First chunk has too few committed anchor frames"
+                        )
+                    anchors = [source(1, "G0")]
+                    if memory_variant in ("A2", "A3"):
+                        anchors.append(source(max(2, available // 2), "G1"))
+                bridge_local = overlap_v + (committed_v - previous_v) // 2
+                bridge_sources.append(source(bridge_local, "bridge"))
             receipt = dict(
                 chunk=index,
                 frames=[window.start, window.stop],
@@ -305,6 +388,9 @@ def run_latent_continuation(stage, batch, server_args):
                 scheduler_updates=updates,
                 dit_evaluations=evaluations,
                 blocks_per_forward=block_counts,
+                memory_variant=memory_variant,
+                persistent_references=references,
+                persistent_reference_tokens=len(references) * frame_rows,
             )
             positions = packed["img_position_ids"]
             target_pos = packed["img_pos"][positive.update_mask]
@@ -313,7 +399,9 @@ def run_latent_continuation(stage, batch, server_args):
                 float(positions[target_pos[-1], 0]),
             ]
             if index:
-                guide_pos = packed["img_pos"][~positive.update_mask]
+                guide_pos = packed["img_pos"][~positive.update_mask][
+                    -overlap_v * frame_rows :
+                ]
                 receipt["guide_video_rope"] = [
                     float(positions[guide_pos[0], 0]),
                     float(positions[guide_pos[-1], 0]),
@@ -394,6 +482,8 @@ def run_latent_continuation(stage, batch, server_args):
                     counts,
                 )
     finally:
+        anchors.clear()
+        bridge_sources.clear()
         for hook in hooks:
             hook.remove()
         stage._finish_active_component_use()
