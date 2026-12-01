@@ -13,7 +13,7 @@ if [[ ${1:-} != --inside ]]; then
     script=test/manual/minimax_h3_realtime/research/run_a3_windowing.sh
     command -v docker >/dev/null || { echo "Run this on the A3 Docker host." >&2; exit 1; }
     env_args=()
-    for key in H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
+    for key in SGLANG_H3_PREPOST_CASE H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
@@ -454,6 +454,7 @@ printf '\nvisible_devices=%s\nrungs=%s\nquality=%s\n' \
 printf 'laser_sp8_pad_heads=%s\n' "${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}" >> "$output/launch.txt"
 printf 'npu_adaln_memo=%s\n' "${SGLANG_H3_NPU_ADALN_MEMO:-default}" >> "$output/launch.txt"
 printf 'adaln_online=%s\nseam_policy=%s\n' "${H3_ADALN_ONLINE:-false}" "$SGLANG_H3_SEAM_POLICY" >> "$output/launch.txt"
+printf 'prepost_case=%s\n' "${SGLANG_H3_PREPOST_CASE:-P0}" >> "$output/launch.txt"
 printf 'window_count=%s\n' "$SGLANG_H3_WINDOW_COUNT" >> "$output/launch.txt"
 printf 'window_mode=%s\nwindow_policy=%s\nwindow_global_steps=%s\nwindow_overlap=%s\nfamily=%s\n' \
     "${SGLANG_H3_WINDOW_MODE:-native}" "${SGLANG_H3_WINDOW_POLICY:-}" \
@@ -600,6 +601,7 @@ laser_topology = dict(
     configured_padding=configured_padding,
 )
 comparison = dict(
+    prepost_case=os.getenv("SGLANG_H3_PREPOST_CASE", "P0"),
     window_parallel_groups=int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1")),
     latent_continuation=dict(
         enabled=os.getenv("SGLANG_H3_LATENT_CONTINUATION", "0") == "1",

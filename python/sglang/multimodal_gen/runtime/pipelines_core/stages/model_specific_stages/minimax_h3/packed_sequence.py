@@ -129,6 +129,7 @@ def minimax_h3_packed_sequence(
     keyframe_frame_indices: list[int] | tuple[int, ...] | None = None,
     frame_count: int | None = None,
     include_video_pos: bool = False,
+    coordinate_cache: dict | None = None,
 ) -> dict[str, Any]:
     """Build the packed-sequence structural fields for one CFG branch.
 
@@ -173,11 +174,7 @@ def minimax_h3_packed_sequence(
     g[text_sl, 0] = torch.arange(text_len, dtype=torch.float64)
 
     t_grid = _video_t_grid(latent_t, float(text_len))
-    sqrt_area = np.sqrt(latent_h * latent_w)
-    h_grid = _axis_from_sqrt_area(latent_h, _PATCH_H, sqrt_area)
-    w_grid = _axis_from_sqrt_area(latent_w, _PATCH_W, sqrt_area)
-    hh, ww = torch.meshgrid(h_grid, w_grid, indexing="ij")
-    frame = torch.stack([hh.reshape(-1), ww.reshape(-1)], dim=-1)
+    h_grid, w_grid, frame = _spatial_grid(latent_h, latent_w, coordinate_cache)
     video_g = g[video_sl].view(latent_t, frame_rows, 3)
     video_g[:, :, 0] = t_grid[:, None]
     video_g[:, :, 1:] = frame[None]
@@ -267,6 +264,23 @@ def _axis_from_sqrt_area(dim: int, patch: int, sqrt_area: float) -> torch.Tensor
     return torch.from_numpy(grid).to(torch.float64)
 
 
+def _spatial_grid(height, width, cache=None):
+    key = (height, width, _PATCH_H, _PATCH_W, _INTERP)
+    if cache is not None and key in cache:
+        return cache[key]
+    area = np.sqrt(height * width)
+    h = _axis_from_sqrt_area(height, _PATCH_H, area)
+    w = _axis_from_sqrt_area(width, _PATCH_W, area)
+    hh, ww = torch.meshgrid(h, w, indexing="ij")
+    result = h, w, torch.stack([hh.reshape(-1), ww.reshape(-1)], dim=-1)
+    if cache is not None:
+        # Request-local, immutable inputs only; complete positions are never cached.
+        if len(cache) >= 8:
+            cache.pop(next(iter(cache)))
+        cache[key] = result
+    return result
+
+
 def _video_t_grid(n: int, origin: float) -> torch.Tensor:
     spans = torch.tensor(
         [_FRAME_RESCALE * _FRAME_PER_TOKEN[k % _T_GROUP] for k in range(n)],
@@ -308,6 +322,7 @@ def minimax_h3_packed_sequence_ref2va_blocks(
     audio_channel: int = 2,
     seq_len: int | None = None,
     include_video_pos: bool = False,
+    coordinate_cache: dict | None = None,
     temporal_offset: float = 0.0,
 ) -> dict[str, Any]:
     """General ref2va-family packed layout.
@@ -442,11 +457,7 @@ def minimax_h3_packed_sequence_ref2va_blocks(
     g = torch.zeros(seq_len, 3, dtype=torch.float64)
     g[text_sl, 0] = torch.arange(text_len, dtype=torch.float64)
 
-    target_area = np.sqrt(latent_h * latent_w)
-    h_grid = _axis_from_sqrt_area(latent_h, _PATCH_H, target_area)
-    w_grid = _axis_from_sqrt_area(latent_w, _PATCH_W, target_area)
-    hh, ww = torch.meshgrid(h_grid, w_grid, indexing="ij")
-    target_frame = torch.stack([hh.reshape(-1), ww.reshape(-1)], dim=-1)
+    h_grid, w_grid, target_frame = _spatial_grid(latent_h, latent_w, coordinate_cache)
 
     t_cursor = float(text_len)
     for item in block_slices:
@@ -457,15 +468,9 @@ def minimax_h3_packed_sequence_ref2va_blocks(
             ref_img_pos_parts.append(_range_for_slice(visual_sl))
             rh = int(item["latent_h"])
             rw = int(item["latent_w"])
-            area = np.sqrt(rh * rw)
-            ref_hh, ref_ww = torch.meshgrid(
-                _axis_from_sqrt_area(rh, _PATCH_H, area),
-                _axis_from_sqrt_area(rw, _PATCH_W, area),
-                indexing="ij",
-            )
+            _, _, ref_frame = _spatial_grid(rh, rw, coordinate_cache)
             g[visual_sl, 0] = t_cursor
-            g[visual_sl, 1] = ref_hh.reshape(-1)
-            g[visual_sl, 2] = ref_ww.reshape(-1)
+            g[visual_sl, 1:] = ref_frame
             t_cursor += 1.0
         elif kind == "audio":
             audio_ref_sl = item["audio_sl"]
@@ -493,10 +498,7 @@ def minimax_h3_packed_sequence_ref2va_blocks(
             if ref_video_pos_parts is not None:
                 ref_video_pos_parts.append(visual_pos)
 
-            ref_area = np.sqrt(vh * vw)
-            rv_h_grid = _axis_from_sqrt_area(vh, _PATCH_H, ref_area)
-            rv_w_grid = _axis_from_sqrt_area(vw, _PATCH_W, ref_area)
-            rv_hh, rv_ww = torch.meshgrid(rv_h_grid, rv_w_grid, indexing="ij")
+            rv_h_grid, rv_w_grid, rv_frame = _spatial_grid(vh, vw, coordinate_cache)
 
             ref_t_grid = t_cursor + torch.arange(ref_t, dtype=torch.float64)
             g[audio_ref_sl, 0] = ref_t_grid.repeat(audio_channel)
@@ -508,7 +510,6 @@ def minimax_h3_packed_sequence_ref2va_blocks(
                     rv_w_grid[-1]
                 )
 
-            rv_frame = torch.stack([rv_hh.reshape(-1), rv_ww.reshape(-1)], dim=-1)
             rv_g = g[visual_sl].view(vt, int(item["frame_rows"]), 3)
             rv_g[:, :, 0] = _video_t_grid(vt, t_cursor)[:, None]
             rv_g[:, :, 1:] = rv_frame[None]

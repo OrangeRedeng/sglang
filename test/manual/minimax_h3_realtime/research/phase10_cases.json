@@ -1,0 +1,109 @@
+{
+  "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+  "package": "prepost",
+  "contract": {
+    "devices": 16,
+    "soc": "Ascend910_93",
+    "tp": 2,
+    "sp": 8,
+    "ulysses": 8,
+    "ring": 1,
+    "frames": 362,
+    "width": 1344,
+    "height": 768,
+    "fps": 24,
+    "audio": "complete native 32kHz",
+    "precision": "bf16",
+    "schedule": "FlashGen4, four native updates, rungs 1000/700/400/150",
+    "vae": "inherited LightVAE12, unchanged",
+    "checkpoint": "restore exact manifest and verification receipt; not available locally",
+    "backend": "restore exact H3_ATTENTION_BACKEND from current serving receipt",
+    "prompt": "restore exact Phase7 ledger prompt",
+    "seed": 1101,
+    "quality": "quality_pending"
+  },
+  "cases": [
+    {
+      "id": "W3-P0",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_PREPOST_CASE": "P0",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "W3-P1",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_PREPOST_CASE": "P1",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "W3-P2",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_PREPOST_CASE": "P2",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "C3-P0",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_PREPOST_CASE": "P0"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12
+    },
+    {
+      "id": "C3-P1",
+      "launcher_case": "B0",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "SGLANG_H3_LATENT_CONTINUATION": "1",
+        "SGLANG_H3_CONTINUATION_WINDOW_FRAMES": "141",
+        "SGLANG_H3_CONTINUATION_OVERLAP_FRAMES": "22",
+        "SGLANG_H3_PREPOST_CASE": "P1"
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12
+    }
+  ],
+  "deferred": [
+    "P3 temporary tensor pool is deferred until allocation timing proves material; no in-place buffer reuse was added.",
+    "P4 CPU overlap is deferred: safe asynchronous request ownership/collective sequencing was not established.",
+    "P5 packaging changes are deferred: no stage-level mux timing was supplied, and output/VAE semantics must remain unchanged.",
+    "No stage-level latency was measured. P1/P2 are opt-in source-confirmed repeated-work hypotheses; no E2E gain is claimed."
+  ]
+}

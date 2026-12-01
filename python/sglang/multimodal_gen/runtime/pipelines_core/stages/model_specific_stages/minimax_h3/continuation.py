@@ -121,10 +121,9 @@ def run_latent_continuation(stage, batch, server_args):
         int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
         int(os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES", "22")),
     )
-    if (
-        ctx.audio_t != _audio_t(windows[-1].stop)
-        or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop)
-    ):
+    if ctx.audio_t != _audio_t(
+        windows[-1].stop
+    ) or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop):
         raise ValueError(
             "Prepared AV grid differs from cumulative continuation coverage"
         )
@@ -136,6 +135,12 @@ def run_latent_continuation(stage, batch, server_args):
     clean_a = torch.empty(noise_a.shape, dtype=torch.float32, device=device)
     committed_v = committed_a = 0
     emb = ctx.embeddings["positive"]
+    case = os.getenv("SGLANG_H3_PREPOST_CASE", "P0")
+    if case not in ("P0", "P1", "P2"):
+        raise ValueError("Supported pre/post cases: P0, P1, P2")
+    if case == "P2":
+        raise ValueError("P2 index reuse applies to whole-DiT windowing only")
+    coordinate_cache = {} if case == "P1" else None
     receipts = []
     hooks = []
     count_blocks = os.getenv("SGLANG_H3_COUNT_BLOCKS") == "1"
@@ -208,7 +213,9 @@ def run_latent_continuation(stage, batch, server_args):
             guide_v = guide_a = None
             if index == 0:
                 packed = minimax_h3_packed_sequence(
-                    **geometry, include_keyframe_cond=False
+                    **geometry,
+                    include_keyframe_cond=False,
+                    coordinate_cache=coordinate_cache,
                 )
             else:
                 guide_v = clean_v[v0:committed_v].reshape(-1, 96)
@@ -225,6 +232,7 @@ def run_latent_continuation(stage, batch, server_args):
                         )
                     ],
                     temporal_offset=window.start * (40.0 / 24.0),
+                    coordinate_cache=coordinate_cache,
                 )
             tags = packed["token_tags"]
             tags[packed["text_pos"].view(-1)] = (
@@ -394,6 +402,8 @@ def run_latent_continuation(stage, batch, server_args):
                     counts,
                 )
     finally:
+        if coordinate_cache is not None:
+            coordinate_cache.clear()
         for hook in hooks:
             hook.remove()
         stage._finish_active_component_use()
