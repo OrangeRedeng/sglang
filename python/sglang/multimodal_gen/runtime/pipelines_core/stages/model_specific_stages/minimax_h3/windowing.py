@@ -331,7 +331,8 @@ def three_window_ranges(frames, overlap, offset=0):
             "Three H3 windows require six latent frames and overlap in (0, 0.5]"
         )
     shared = max(1, round(frames / 3 * overlap))
-    boundaries = (round(frames / 3) + offset, round(2 * frames / 3) + offset)
+    offsets = seam_offsets(offset, 3)
+    boundaries = tuple(round(i * frames / 3) + offsets[i - 1] for i in range(1, 3))
     starts = tuple(boundary - shared // 2 for boundary in boundaries)
     stops = tuple(start + shared for start in starts)
     if not 0 < starts[0] < stops[0] < starts[1] < stops[1] < frames:
@@ -350,8 +351,10 @@ def n_window_ranges(frames, overlap, count, offset=0):
     if not math.isfinite(overlap) or not 0 < overlap <= 0.5:
         raise ValueError("H3 overlap must be in (0, 0.5]")
     shared = max(1, round(frames / count * overlap))
+    offsets = seam_offsets(offset, count)
     starts = tuple(
-        round(i * frames / count) + offset - shared // 2 for i in range(1, count)
+        round(i * frames / count) + offsets[i - 1] - shared // 2
+        for i in range(1, count)
     )
     stops = tuple(start + shared for start in starts)
     edges = (0, *[edge for pair in zip(starts, stops) for edge in pair], frames)
@@ -396,8 +399,11 @@ def halo_ranges(frames, count, fraction, offset=0):
     if not math.isfinite(fraction) or not 0 < fraction <= 0.5:
         raise ValueError("Invalid per-side halo/blend fraction")
     halo = max(1, round(frames / count * fraction))
+    offsets = seam_offsets(offset, count)
     boundaries = (
-        [0] + [round(i * frames / count) + offset for i in range(1, count)] + [frames]
+        [0]
+        + [round(i * frames / count) + offsets[i - 1] for i in range(1, count)]
+        + [frames]
     )
     ranges = tuple(
         (
@@ -418,6 +424,59 @@ def halo_ranges(frames, count, fraction, offset=0):
     if any(a >= b for a, b in zip(edges, edges[1:])):
         raise ValueError("Halo creates empty exclusive regions or triple overlaps")
     return ranges
+
+
+def seam_offsets(offset, count):
+    offsets = (offset,) * (count - 1) if type(offset) is int else tuple(offset)
+    if len(offsets) != count - 1 or any(type(v) is not int for v in offsets):
+        raise ValueError("One integer offset is required for each seam")
+    return offsets
+
+
+def independent_boundary_offsets(video, latent_shape, count, overlap):
+    """Select each seam in a disjoint native-latent search region."""
+    if count not in (3, 4):
+        raise ValueError("Independent seams require W3/W4")
+    frames = latent_shape[0]
+    radius = max(1, frames // 20)
+    energy = (
+        (video.reshape(frames, -1).float()[1:] - video.reshape(frames, -1).float()[:-1])
+        .square()
+        .mean(1)
+    )
+    energy = energy / energy.mean().clamp_min(1e-12)
+    offsets = []
+    scores = []
+    for seam in range(1, count):
+        center = round(seam * frames / count)
+        candidates = sorted(
+            range(-radius, radius + 1), key=lambda delta: (abs(delta), delta)
+        )
+        costs = torch.stack(
+            [
+                energy[
+                    max(0, center + delta - 2) : min(frames - 1, center + delta + 1)
+                ].mean()
+                + 0.05 * abs(delta) / radius
+                for delta in candidates
+            ]
+        ).tolist()
+        selected = (
+            min(range(len(costs)), key=lambda i: costs[i])
+            if all(map(math.isfinite, costs))
+            else 0
+        )
+        offsets.append(candidates[selected])
+        scores.append(costs)
+    offsets = tuple(offsets)
+    # The same planner checks crossing, empty cores and triple overlaps.
+    n_window_ranges(frames, overlap, count, offsets)
+    return offsets, scores
+
+
+def edge_confidence(length, device):
+    distance = torch.arange(1, length + 1, device=device, dtype=torch.float32)
+    return torch.minimum(distance, distance.flip(0))
 
 
 def boundary_offsets(frames, overlap, window_count=2):
@@ -479,6 +538,9 @@ class WindowPredictions:
         *,
         reuse_workspace=False,
     ):
+        self.confidence_fusion = (
+            os.getenv("SGLANG_H3_WINDOW_QUALITY") == "confidence-fusion"
+        )
         self.ranges = ranges
         self.latent_shape = latent_shape
         self.video_times = video_times
@@ -722,6 +784,8 @@ class WindowPredictions:
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):
+            if self.confidence_fusion:
+                return self._fuse_normalized(outputs, video, audio, diagnostics)
             if isinstance(self.video_ramp, tuple):
                 return self._fuse_three(outputs, video, audio, diagnostics)
             (left_video, left_audio), (right_video, right_audio) = outputs
@@ -767,19 +831,36 @@ class WindowPredictions:
             )
             return video_prediction, audio_prediction.transpose(0, 1).flatten(0, 1)
 
-    def _fuse_normalized(self, outputs, video, audio):
+    def _fuse_normalized(self, outputs, video, audio, diagnostics=None):
         channels = self.windows[0].audio.shape[0]
         result = (
             self.workspace.outputs(video, audio)
             if self.workspace is not None
             else tuple(torch.empty_like(x, dtype=torch.float32) for x in (video, audio))
         )
+        if diagnostics is not None and len(self.windows) > 1:
+            for modality, ramps in enumerate((self.video_ramp, self.audio_ramp)):
+                values = [
+                    pair[modality]
+                    if modality == 0
+                    else pair[modality]
+                    .reshape(channels, -1, pair[modality].shape[-1])
+                    .transpose(0, 1)
+                    for pair in outputs
+                ]
+                diagnostics[
+                    "video_disagreement" if modality == 0 else "audio_disagreement"
+                ] = [
+                    _disagreement(left[-ramp.numel() :], right[: ramp.numel()])
+                    for left, right, ramp in zip(values, values[1:], ramps)
+                ]
         for modality, out in enumerate(result):
             out.zero_()
             denom = torch.zeros(
                 (out.shape[0], 1), device=out.device, dtype=torch.float32
             )
             ramps = self.video_ramp if modality == 0 else self.audio_ramp
+            contributions = []
             for index, (window, values) in enumerate(zip(self.windows, outputs)):
                 value = values[modality].float()
                 if modality == 0:
@@ -793,13 +874,35 @@ class WindowPredictions:
                 weights = torch.ones(
                     value.shape[0] // width, device=out.device, dtype=torch.float32
                 )
-                if index:
-                    weights[: ramps[index - 1].numel()] = ramps[index - 1]
-                if index < len(ramps):
-                    weights[-ramps[index].numel() :] = 1 - ramps[index]
+                if self.confidence_fusion:
+                    # Distances are measured independently on the native AV grids.
+                    frame_rows = (self.latent_shape[1] // 2) * (
+                        self.latent_shape[2] // 2
+                    )
+                    weights = (
+                        edge_confidence(
+                            value.shape[0] // frame_rows, out.device
+                        ).repeat_interleave(frame_rows)
+                        if modality == 0
+                        else edge_confidence(value.shape[0] // width, out.device)
+                    )
+                else:
+                    if index:
+                        weights[: ramps[index - 1].numel()] = ramps[index - 1]
+                    if index < len(ramps):
+                        weights[-ramps[index].numel() :] = 1 - ramps[index]
                 weights = weights.repeat(width).unsqueeze(1)
                 out.index_add_(0, ids, value * weights)
                 denom.index_add_(0, ids, weights)
+                if diagnostics is not None:
+                    contributions.append((ids, weights))
+            if diagnostics is not None:
+                diagnostics[
+                    "video_fusion_weights" if modality == 0 else "audio_fusion_weights"
+                ] = [
+                    (weights / denom[ids]).flatten().tolist()
+                    for ids, weights in contributions
+                ]
             # Coverage and strict positivity are established by the static plan.
             out.div_(denom)
         return result

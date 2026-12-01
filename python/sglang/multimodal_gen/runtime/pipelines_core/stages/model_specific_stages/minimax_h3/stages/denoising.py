@@ -1149,6 +1149,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         boundary_offsets,
                         boundary_costs,
                         choose_boundary,
+                        independent_boundary_offsets,
                         prepare_windows,
                     )
 
@@ -1236,7 +1237,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             for off in offsets
                             for kind in sorted(set(window_policy) - {"G"})
                         ]
-                    for key, offset, kind in entries:
+
+                    def build_plan(key, offset, kind):
+                        nonlocal window_timestep_bits
                         spec = specs[key] if specs is not None else {}
                         plan = prepare_windows(
                             packed,
@@ -1285,7 +1288,33 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 shared_conditioning=emb,
                             )
                             _precompute_rope_cache(model, window.branch, device=device)
-                        plans[key] = plan
+                        return plan
+
+                    quality = (
+                        "baseline"
+                        if batch.is_warmup
+                        else os.getenv("SGLANG_H3_WINDOW_QUALITY", "baseline")
+                    )
+                    if quality not in (
+                        "baseline",
+                        "independent-seams",
+                        "confidence-fusion",
+                    ):
+                        raise ValueError("Unknown H3 window quality case")
+                    if quality != "baseline" and (
+                        window_count not in (3, 4)
+                        or wp != 1
+                        or num_steps != 4
+                        or window_policy != "LLLL"
+                        or mode != "global-local"
+                        or seam_policy != "fixed"
+                        or r5
+                    ):
+                        raise ValueError(
+                            "Quality cases require sequential fixed W3/W4 LLLL, four updates"
+                        )
+                    for key, offset, kind in entries:
+                        plans[key] = build_plan(key, offset, kind)
                     windows = plans[0]
                     if get_world_rank() == 0:
                         logger.info(
@@ -1338,6 +1367,49 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         plan = plans[
                             step if r5 else (offset if kind == "L" else (offset, kind))
                         ]
+                        if quality == "independent-seams":
+                            from sglang.multimodal_gen.runtime.distributed.parallel_state import (
+                                get_replica_group,
+                            )
+
+                            group = get_replica_group()
+                            if group.rank_in_group == 0:
+                                selected, scores = independent_boundary_offsets(
+                                    video,
+                                    (ctx.latent_t, ctx.latent_h, ctx.latent_w),
+                                    window_count,
+                                    overlap,
+                                )
+                                selected_tensor = torch.tensor(
+                                    selected, device=video.device, dtype=torch.int64
+                                )
+                            else:
+                                selected_tensor = torch.empty(
+                                    window_count - 1,
+                                    device=video.device,
+                                    dtype=torch.int64,
+                                )
+                            offset = tuple(
+                                group.broadcast(selected_tensor, src=0).tolist()
+                            )
+                            plan = build_plan(0, offset, "L")
+                            boundaries = [
+                                round(i * ctx.latent_t / window_count) + delta
+                                for i, delta in enumerate(offset, 1)
+                            ]
+                            logger.info(
+                                "H3 independent seams request=%s step=%d offsets=%s boundaries=%s rope=%s costs=%s ranges=%s",
+                                batch.request_id,
+                                step,
+                                offset,
+                                boundaries,
+                                [float(plan.video_times[i]) for i in boundaries],
+                                scores,
+                                plan.ranges,
+                                main_process_only=False,
+                                local_main_process_only=False,
+                            )
+                            reason = "independent_latent_energy"
                         report = (
                             {}
                             if batch.profile

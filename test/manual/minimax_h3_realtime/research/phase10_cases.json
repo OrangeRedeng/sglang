@@ -1,0 +1,143 @@
+{
+  "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+  "package": "window-quality",
+  "contract": {
+    "devices": 16,
+    "soc": "Ascend910_93",
+    "tp": 2,
+    "sp": 8,
+    "ulysses": 8,
+    "ring": 1,
+    "frames": 362,
+    "width": 1344,
+    "height": 768,
+    "fps": 24,
+    "audio": "complete native 32kHz",
+    "precision": "bf16",
+    "schedule": "FlashGen4, four native updates, rungs 1000/700/400/150",
+    "vae": "inherited LightVAE12, unchanged",
+    "checkpoint": "restore exact manifest and verification receipt; not available locally",
+    "backend": "restore exact H3_ATTENTION_BACKEND from current serving receipt",
+    "prompt": "restore exact Phase7 ledger prompt",
+    "seed": 1101,
+    "quality": "quality_pending"
+  },
+  "cases": [
+    {
+      "id": "W3-baseline",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "baseline",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "W3-independent-seams",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "independent-seams",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "W3-confidence-fusion",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "confidence-fusion",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12
+    },
+    {
+      "id": "W4-baseline",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "4",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "baseline",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 16
+    },
+    {
+      "id": "W4-independent-seams",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "4",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "independent-seams",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 16
+    },
+    {
+      "id": "W4-confidence-fusion",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "LLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "4",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "confidence-fusion",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 16
+    },
+    {
+      "id": "W4-global-local",
+      "launcher_case": "W3",
+      "env": {
+        "H3_R5": "0",
+        "SGLANG_H3_R5": "0",
+        "H3_WINDOW_POLICY": "GLLL",
+        "H3_SEAM_POLICY": "fixed",
+        "SGLANG_H3_WINDOW_COUNT": "4",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.15",
+        "SGLANG_H3_WINDOW_QUALITY": "baseline",
+        "SGLANG_H3_LATENT_CONTINUATION": "0"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 13
+    }
+  ],
+  "deferred": [
+    "W4 frozen global anchors and sparse historical bridges are deferred: existing context rows are noisy current-state target rows, with current timesteps and optional audio context. They are not read-only clean-reference rows. The required checkpoint semantics for frozen prior-state conditioning are unverified. Chunk memory is not imported into windowing.",
+    "Complete AV human review, hardware collective ordering/memory, performance and quality remain pending. No claim that independent seams or confidence fusion improves quality."
+  ]
+}
