@@ -1,0 +1,13 @@
+{
+  "command": [
+    "/home/orangeredeng/code/sglang/.venv/bin/python",
+    "-m",
+    "pytest",
+    "-q",
+    "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_prepost.py",
+    "python/sglang/multimodal_gen/test/unit/test_minimax_h3_packed_sequence.py"
+  ],
+  "exit_code": 0,
+  "log": "/home/orangeredeng/code/H3_Ascend_Phase10/validation/prepost-pytest.log",
+  "scope": "CPU tests with small tensors and mocked DiT callbacks; no hardware, inference or quality validation"
+}

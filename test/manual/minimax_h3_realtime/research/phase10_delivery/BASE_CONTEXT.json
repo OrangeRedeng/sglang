@@ -1,0 +1,45 @@
+{
+  "base_branch": "research/h3-night-a3-r5",
+  "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+  "remote_verified": true,
+  "remote_verification": "GitHub branches API returned identical full SHA",
+  "prior_implementation_shas": {
+    "continuation.py": "0d320e607029577caa50f84fcaa76c6a788591b4",
+    "packed_sequence.py": "12d08841f03e378f5ea7fbcd13609e37c3604b86",
+    "windowing.py": "03ff5d152daf3d11e9b60afe39073ec573ba0429",
+    "stages/denoising.py": "03ff5d152daf3d11e9b60afe39073ec573ba0429"
+  },
+  "contract": {
+    "devices": 16,
+    "soc": "Ascend910_93",
+    "tp": 2,
+    "sp": 8,
+    "ulysses": 8,
+    "ring": 1,
+    "frames": 362,
+    "width": 1344,
+    "height": 768,
+    "fps": 24,
+    "audio": "complete native 32kHz",
+    "precision": "bf16",
+    "schedule": "FlashGen4, four native updates, rungs 1000/700/400/150",
+    "vae": "inherited LightVAE12, unchanged",
+    "checkpoint": "restore exact manifest and verification receipt; not available locally",
+    "backend": "restore exact H3_ATTENTION_BACKEND from current serving receipt",
+    "prompt": "restore exact Phase7 ledger prompt",
+    "seed": 1101,
+    "quality": "quality_pending"
+  },
+  "context_sources": [
+    "H3_Ascend_Phase9/IMPLEMENTATION_HANDOFF.md",
+    "H3_Ascend_Phase9/sglang-h3-night-r5/test/manual/minimax_h3_realtime/research/FINAL_CAMPAIGN.md",
+    "H3_Ascend_Phase9/campaign_archive_20261201/PHASE8_A3_REPORT.md",
+    "H3_Ascend_Phase8/sglang-h3-a5-combined/README.md"
+  ],
+  "restored_chat": "01a22d66-7991-70b0-bb3b-4aafb5446712",
+  "limitations": [
+    "Exact current device serving command, immutable checkpoint hash, prompt ledger and device-only state are unavailable locally. No hardware was accessed.",
+    "Phase8 A5 TP1/SP8 recipes are historical context, not the A3 Phase10 contract.",
+    "R5 campaign pins and measurements remain historical; they are not Phase10 validation."
+  ]
+}

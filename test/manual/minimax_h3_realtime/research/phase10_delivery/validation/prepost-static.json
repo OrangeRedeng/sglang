@@ -1,0 +1,16 @@
+{
+  "python_files": [
+    "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py",
+    "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py",
+    "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
+    "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py",
+    "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_prepost.py"
+  ],
+  "ruff": "passed",
+  "python_ast": "passed",
+  "shell_syntax": "passed",
+  "embedded_python_blocks": 2,
+  "launch_example_syntax": "passed",
+  "diff_check": "passed",
+  "vae_changes": false
+}

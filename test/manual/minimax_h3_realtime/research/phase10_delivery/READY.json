@@ -1,0 +1,229 @@
+{
+  "base_branch": "research/h3-night-a3-r5",
+  "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+  "base_remote_verified": true,
+  "independent_branches": true,
+  "shared_prerequisite": null,
+  "hardware_experiments_run": false,
+  "vae_modified": false,
+  "total_cpu_test_executions": 95,
+  "implementation_commits_created": true,
+  "branches_pushed": true,
+  "launch_ready": false,
+  "packages": [
+    {
+      "package": "chunking-quality",
+      "branch": "research/h3-p10-chunking-quality",
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Phase10/sglang-h3-p10-chunking-quality",
+      "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+      "head_sha": "0adcdedf98009088ccc998f82f553dddba526e6f",
+      "implementation_commit": "0adcdedf98009088ccc998f82f553dddba526e6f",
+      "committed": true,
+      "pushed": true,
+      "implementation_status": "implemented_with_documented_deferrals",
+      "cpu_tests_passed": 22,
+      "static_validation": {
+        "python_files": [
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py",
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py",
+          "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_chunking.py"
+        ],
+        "ruff": "passed",
+        "python_ast": "passed",
+        "shell_syntax": "passed",
+        "embedded_python_blocks": 2,
+        "launch_example_syntax": "passed",
+        "diff_check": "passed",
+        "vae_changes": false
+      },
+      "case_manifest": "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+      "supported_cases": [
+        "C2-A0-o22",
+        "C3-A0-o22",
+        "C4-A0-o22",
+        "C5-A0-o22",
+        "C2-A0-o39",
+        "C3-A0-o39",
+        "C4-A0-o39",
+        "C5-A0-o39",
+        "C3-A1-o22",
+        "C3-A2-o22",
+        "C3-A3-o22"
+      ],
+      "deferred": [
+        "Device checkpoint execution and complete AV blind review are pending. Single-frame video latents have a source-level packed representation; CPU tests do not prove useful trained conditioning or quality.",
+        "No audio bridge, dynamic selection, overlap56 or future references."
+      ],
+      "changed_files": [
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_chunking.py",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
+      ],
+      "file_sha256": {
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py": "b00480e9980b4f7ebbd601f7e145aea5a83ae46f3a08d036780396e9da884570",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py": "99ce5b0ed102c1571d014984ddb640c1200834277e06fb2e9432c071e8b57aa5",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_chunking.py": "9edb163063316303681869a0351e56c81a43add5ee56cd256973cce7b32aeb48",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md": "a26d4469498136f08883816bbefd0e43b47e37d4aafbeab24e00cdc3654b98c6",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json": "f1c146712ee5e502355255303864d74b5f37ccb2be724e9234aeebd7b6fc50e2",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh": "ae16b6e1e80ccbc3120f855c095c14949f24bf5f233ddb75320bd65e199f617b"
+      },
+      "patch_inventory_sha256": "d36d093331abcbf6732ec1aa0f899513bbbd124de90c822d8369c9913916228d",
+      "quality_status": "quality_pending",
+      "device_validated": false,
+      "launch_ready": false,
+      "blockers": [
+        "Restore exact current device command, checkpoint manifest/verification receipt, prompt ledger and memory admission before future device work."
+      ],
+      "remote_verified_implementation_sha": "0adcdedf98009088ccc998f82f553dddba526e6f",
+      "remote": "OrangeRedeng",
+      "remote_branch_url": "https://github.com/OrangeRedeng/sglang/tree/research/h3-p10-chunking-quality",
+      "head_sha_scope": "Implementation head verified before the separate consolidated delivery metadata commit."
+    },
+    {
+      "package": "window-quality",
+      "branch": "research/h3-p10-window-quality",
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Phase10/sglang-h3-p10-window-quality",
+      "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+      "head_sha": "e5fca52126a9fa0adaf8f4749d30134acd35bc6a",
+      "implementation_commit": "e5fca52126a9fa0adaf8f4749d30134acd35bc6a",
+      "committed": true,
+      "pushed": true,
+      "implementation_status": "implemented_with_documented_deferrals",
+      "cpu_tests_passed": 57,
+      "static_validation": {
+        "python_files": [
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py",
+          "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_windowing.py"
+        ],
+        "ruff": "passed",
+        "python_ast": "passed",
+        "shell_syntax": "passed",
+        "embedded_python_blocks": 2,
+        "launch_example_syntax": "passed",
+        "diff_check": "passed",
+        "vae_changes": false
+      },
+      "case_manifest": "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+      "supported_cases": [
+        "W3-baseline",
+        "W3-independent-seams",
+        "W3-confidence-fusion",
+        "W4-baseline",
+        "W4-independent-seams",
+        "W4-confidence-fusion",
+        "W4-global-local"
+      ],
+      "deferred": [
+        "W4 frozen global anchors and sparse historical bridges are deferred: existing context rows are noisy current-state target rows, with current timesteps and optional audio context. They are not read-only clean-reference rows. The required checkpoint semantics for frozen prior-state conditioning are unverified. Chunk memory is not imported into windowing.",
+        "Complete AV human review, hardware collective ordering/memory, performance and quality remain pending. No claim that independent seams or confidence fusion improves quality."
+      ],
+      "changed_files": [
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_windowing.py",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
+      ],
+      "file_sha256": {
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py": "da936ea95e0c72705531e06f53ad61fb92c911dc2e8f015b26b55fef2c8ee373",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py": "c3ba9b4cb856fc41a191adeafbeda21db323abd6543a76348217e51774e0553a",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_windowing.py": "45f4113802e4f1f2a6251a4152697579dcf1e666a484888cd8e57809d337ab4a",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md": "77cfcada1e706adbaa512e8ef9e50c9d1a75e6eff917925349a94d84126eddd2",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json": "04c2e5fa2fb1217ce01b5c4915d432bb6bafa274f8d78d1ea8cee08329c712ea",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh": "e05df9d8397a6d734875ae8ea4f0303813afcfa229ce846cfea4741e2f190191"
+      },
+      "patch_inventory_sha256": "631eb5bdf2ef35f11928b810b4d12c4d9451e58ebf1af748f31e101de270c09f",
+      "quality_status": "quality_pending",
+      "device_validated": false,
+      "launch_ready": false,
+      "blockers": [
+        "Restore exact current device command, checkpoint manifest/verification receipt, prompt ledger and memory admission before future device work."
+      ],
+      "remote_verified_implementation_sha": "e5fca52126a9fa0adaf8f4749d30134acd35bc6a",
+      "remote": "OrangeRedeng",
+      "remote_branch_url": "https://github.com/OrangeRedeng/sglang/tree/research/h3-p10-window-quality",
+      "head_sha_scope": "Implementation head verified before the separate consolidated delivery metadata commit."
+    },
+    {
+      "package": "prepost",
+      "branch": "research/h3-p10-prepost",
+      "worktree": "/home/orangeredeng/code/H3_Ascend_Phase10/sglang-h3-p10-prepost",
+      "base_sha": "f60c9ed4397f3a86c25ac245a89c5b118c8e66ad",
+      "head_sha": "21d8b83c776d3bb8e2028b69e2e32233f6be050b",
+      "implementation_commit": "21d8b83c776d3bb8e2028b69e2e32233f6be050b",
+      "committed": true,
+      "pushed": true,
+      "implementation_status": "implemented_with_documented_deferrals",
+      "cpu_tests_passed": 16,
+      "static_validation": {
+        "python_files": [
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py",
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py",
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
+          "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py",
+          "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_prepost.py"
+        ],
+        "ruff": "passed",
+        "python_ast": "passed",
+        "shell_syntax": "passed",
+        "embedded_python_blocks": 2,
+        "launch_example_syntax": "passed",
+        "diff_check": "passed",
+        "vae_changes": false
+      },
+      "case_manifest": "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+      "supported_cases": [
+        "W3-P0",
+        "W3-P1",
+        "W3-P2",
+        "C3-P0",
+        "C3-P1"
+      ],
+      "deferred": [
+        "P3 temporary tensor pool is deferred until allocation timing proves material; no in-place buffer reuse was added.",
+        "P4 CPU overlap is deferred: safe asynchronous request ownership/collective sequencing was not established.",
+        "P5 packaging changes are deferred: no stage-level mux timing was supplied, and output/VAE semantics must remain unchanged.",
+        "No stage-level latency was measured. P1/P2 are opt-in source-confirmed repeated-work hypotheses; no E2E gain is claimed."
+      ],
+      "changed_files": [
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_prepost.py",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
+      ],
+      "file_sha256": {
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/continuation.py": "ee22b14e834b2549b878b82a92aca01f7df71d018aa54356123cec5bd8ac2c25",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/packed_sequence.py": "6807d7c7218e2de0731d714452ccea3dec1920773d18fa2d97c2db927d159d96",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py": "403520674edb99f73034173990d4a146b885b67b964086d97c5542e01edbf5de",
+        "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/windowing.py": "c32fc159ce9ce9fbdba256ba55da00ec6dd8364061cad09dd78b9a6bd2321f17",
+        "python/sglang/multimodal_gen/test/unit/test_minimax_h3_p10_prepost.py": "99e20c550d1f900bbccd6bd9dfe5d6b971547619bb58aa7f0c68e5db52076376",
+        "test/manual/minimax_h3_realtime/research/PHASE10_IMPLEMENTATION.md": "59c089e1162406a4dca9d632904494c826580868c67cfc86a4899bf117f8bac9",
+        "test/manual/minimax_h3_realtime/research/phase10_cases.json": "77b535ff2b34f90d3051dc908ed94c6a81e2b01131472d283e741d95114c3802",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh": "cf57a1e9722bcfbc9b8faf099121e8ea348c2b0935e9a90e0e811a4cf0be8757"
+      },
+      "patch_inventory_sha256": "dc1500be757b3126f157793da0a511841db51b9130f03fdcf3808729435e2cf5",
+      "quality_status": "quality_pending",
+      "device_validated": false,
+      "launch_ready": false,
+      "blockers": [
+        "Restore exact current device command, checkpoint manifest/verification receipt, prompt ledger and memory admission before future device work."
+      ],
+      "remote_verified_implementation_sha": "21d8b83c776d3bb8e2028b69e2e32233f6be050b",
+      "remote": "OrangeRedeng",
+      "remote_branch_url": "https://github.com/OrangeRedeng/sglang/tree/research/h3-p10-prepost",
+      "head_sha_scope": "Implementation head verified before the separate consolidated delivery metadata commit."
+    }
+  ],
+  "publication_remote": "https://github.com/OrangeRedeng/sglang",
+  "delivery_branch": "research/h3-p10-prepost",
+  "delivery_path": "test/manual/minimax_h3_realtime/research/phase10_delivery"
+}
