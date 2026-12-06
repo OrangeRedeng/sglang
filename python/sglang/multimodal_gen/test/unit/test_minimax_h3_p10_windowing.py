@@ -96,7 +96,10 @@ def test_confidence_partition_and_native_audio(monkeypatch, count):
 
 @pytest.mark.parametrize("count", [3, 4])
 @pytest.mark.parametrize("interleave", [False, True])
-def test_four_global_updates_with_confidence_windows(monkeypatch, count, interleave):
+@pytest.mark.parametrize("policy", ["LLLL", "GLLL"])
+def test_four_global_updates_with_confidence_windows(
+    monkeypatch, count, interleave, policy
+):
     from types import SimpleNamespace
     from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.denoise_loop import (
         MiniMaxH3DenoiseBranch,
@@ -148,35 +151,54 @@ def test_four_global_updates_with_confidence_windows(monkeypatch, count, interle
             torch.zeros(kwargs["audio_pos_info"]["position_ids"].numel(), 32),
         )
 
+    initial_video = torch.randn(27 * 4, 96)
+    initial_audio = torch.randn(300, 32)
+    snapshots = [(initial_video.clone(), initial_audio.clone())]
+
+    def global_forward(model, kwargs, step):
+        assert policy[step] == "G"
+        forwards.append((step, None))
+        return torch.ones_like(initial_video), torch.ones_like(initial_audio)
+
+    def local_forward(model, video, audio, step, slot):
+        torch.testing.assert_close(video, snapshots[step][0])
+        torch.testing.assert_close(audio, snapshots[step][1])
+        return plan.predict(forward, model, video, audio, step, slot)
+
+    def on_step(step, video, audio):
+        updates.append(step)
+        snapshots.append((video.clone(), audio.clone()))
+
     output = minimax_h3_denoise_loop(
         model=SimpleNamespace(prepare_adaln_plans=lambda entries: None),
         positive=positive,
-        initial_video_rows=torch.randn(27 * 4, 96),
-        initial_audio_rows=torch.randn(300, 32),
+        initial_video_rows=initial_video,
+        initial_audio_rows=initial_audio,
         keyframe_cond_rows=None,
         sigmas_video=schedule,
         sigmas_audio=schedule,
         device=torch.device("cpu"),
-        window_policy="LLLL",
-        window_forward=lambda model, video, audio, step, slot: plan.predict(
-            forward,
-            model,
-            video,
-            audio,
-            step,
-            slot,
-        ),
-        on_step=lambda step, video, audio: updates.append(step),
+        model_forward=global_forward,
+        window_policy=policy,
+        window_forward=local_forward,
+        on_step=on_step,
     )
     assert updates == [0, 1, 2, 3]
     assert forwards == [
         (step, index)
         for step in range(4)
         for index in (
-            range(count - 1, -1, -1) if interleave and step % 2 else range(count)
+            (None,)
+            if policy[step] == "G"
+            else range(count - 1, -1, -1)
+            if interleave and step % 2
+            else range(count)
         )
     ]
     assert all(torch.isfinite(value).all() for value in output)
+    if policy == "GLLL":
+        assert not torch.equal(snapshots[0][0], snapshots[1][0])
+        assert not torch.equal(snapshots[0][1], snapshots[1][1])
 
 
 @pytest.mark.parametrize(
