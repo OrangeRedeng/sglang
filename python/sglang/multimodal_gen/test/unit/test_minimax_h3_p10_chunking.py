@@ -231,3 +231,18 @@ def test_runtime_reference_ownership_counters_and_cleanup(monkeypatch, variant):
     with pytest.raises(RuntimeError, match="cancelled"):
         c.run_latent_continuation(stage, batch, args)
     assert finished == [True, True]
+
+
+def test_weighted_overlap_preserves_av_endpoints_and_nonfinite_fallback():
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.continuation import (
+        _blend_committed_overlap,
+    )
+
+    video = torch.zeros(5, 1)
+    predicted = torch.full_like(video, 4)
+    predicted[2] = torch.nan
+    _blend_committed_overlap(video, predicted, time_dim=0)
+    torch.testing.assert_close(video[:, 0], torch.tensor([0.0, 1.0, 0.0, 3.0, 4.0]))
+    audio = torch.zeros(2, 5, 1)
+    _blend_committed_overlap(audio, torch.ones_like(audio), time_dim=1)
+    torch.testing.assert_close(audio[:, :, 0], torch.linspace(0, 1, 5).expand(2, -1))

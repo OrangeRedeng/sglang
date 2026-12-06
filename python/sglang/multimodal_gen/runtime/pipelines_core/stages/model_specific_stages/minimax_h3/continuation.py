@@ -67,6 +67,35 @@ def plan_continuation_windows(total, window, overlap):
     return result
 
 
+def _blend_committed_overlap(destination, prediction, *, time_dim):
+    length = destination.shape[time_dim]
+    if length <= 2:
+        return
+    weights = torch.linspace(
+        0, 1, length, device=destination.device, dtype=torch.float32
+    )
+    shape = [1] * destination.ndim
+    shape[time_dim] = length
+    mixed = torch.lerp(destination, prediction, weights.reshape(shape))
+    # Keep both endpoints exact, including when a prediction is nonfinite.
+    interior = [slice(None)] * destination.ndim
+    interior[time_dim] = slice(1, -1)
+    interior = tuple(interior)
+    destination[interior].copy_(
+        torch.where(
+            torch.isfinite(mixed[interior]), mixed[interior], destination[interior]
+        )
+    )
+    last = [slice(None)] * destination.ndim
+    last[time_dim] = -1
+    last = tuple(last)
+    destination[last].copy_(
+        torch.where(
+            torch.isfinite(prediction[last]), prediction[last], destination[last]
+        )
+    )
+
+
 def run_latent_continuation(stage, batch, server_args):
     from .stages.denoising import (
         _precompute_refined_prompt_embeds,
@@ -147,6 +176,7 @@ def run_latent_continuation(stage, batch, server_args):
         raise ValueError("P2 index reuse applies to whole-DiT windowing only")
     coordinate_cache = {} if case == "P1" else None
     receipts = []
+    blend_overlap = os.getenv("SGLANG_H3_CONTINUATION_BLEND_OVERLAP") == "1"
     anchors = []
     bridge_sources = []
     hooks = []
@@ -343,6 +373,13 @@ def run_latent_continuation(stage, batch, server_args):
             )
             target_v = video[positive.video_target_slice].reshape(vt, frame_rows, 96)
             target_a = audio[positive.audio_target_slice].reshape(2, a1 - a0, 32)
+            if blend_overlap and index:
+                _blend_committed_overlap(
+                    clean_v[v0:committed_v], target_v[:overlap_v], time_dim=0
+                )
+                _blend_committed_overlap(
+                    clean_a[:, a0:committed_a], target_a[:, :overlap_a], time_dim=1
+                )
             clean_v[committed_v : v0 + vt].copy_(target_v[overlap_v:])
             clean_a[:, committed_a:a1].copy_(target_a[:, overlap_a:])
             previous_v = committed_v
@@ -390,6 +427,7 @@ def run_latent_continuation(stage, batch, server_args):
                 chunk=index,
                 frames=[window.start, window.stop],
                 audio_grid=[a0, a1],
+                blend_overlap=blend_overlap,
                 guide_video_t=overlap_v,
                 guide_audio_t=overlap_a,
                 media_origin=float(emb["text_len"]) + window.start * (40.0 / 24.0),
@@ -467,7 +505,13 @@ def run_latent_continuation(stage, batch, server_args):
         if os.getenv("SGLANG_H3_CONTINUATION_RECEIPTS") == "1":
             logger.info(
                 "H3_CONTINUATION_RECEIPT %s",
-                json.dumps(dict(request_id=batch.request_id, rank=get_world_rank(), chunks=receipts)),
+                json.dumps(
+                    dict(
+                        request_id=batch.request_id,
+                        rank=get_world_rank(),
+                        chunks=receipts,
+                    )
+                ),
                 main_process_only=False,
                 local_main_process_only=False,
             )
