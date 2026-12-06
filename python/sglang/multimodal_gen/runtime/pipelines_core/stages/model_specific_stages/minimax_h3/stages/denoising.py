@@ -5,7 +5,9 @@ single-branch execution, and payload validation.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -976,6 +978,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 num_steps=len(sigmas_video) - 1,
             )
             window_predictor = None
+            window_receipts = None
             if window_count is not None:
                 from sglang.multimodal_gen.runtime.layers.linear import (
                     LinearBase,
@@ -1004,6 +1007,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     )
                     _precompute_rope_cache(model, branch, device=device)
 
+                if os.getenv("SGLANG_H3_WINDOW_RECEIPTS") == "1":
+                    window_receipts = []
                 window_predictor = prepare_window_predictor(
                     packed=packed,
                     tags=tags,
@@ -1015,6 +1020,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     device=device,
                     prepare_branch=prepare_branch,
                     forward=forward_dit,
+                    full_branch=positive,
+                    receipts=window_receipts,
                 )
             initial_video, initial_audio = _expand_initial_rows(ctx, positive)
             if model.final_layer._pdd_heads is not None:
@@ -1113,6 +1120,22 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     self._decode_dwd_pixels(model, batch, ctx)
         finally:
             self._finish_active_component_use()
+        if window_receipts is not None:
+            batch.extra["minimax_h3_window_receipt"] = window_receipts
+            from sglang.multimodal_gen.runtime.distributed import get_world_rank
+
+            logger.info(
+                "H3_WINDOW_RECEIPT %s",
+                json.dumps(
+                    dict(
+                        request_id=batch.request_id,
+                        rank=get_world_rank(),
+                        steps=window_receipts,
+                    )
+                ),
+                main_process_only=False,
+                local_main_process_only=False,
+            )
         _publish_full_loop_outputs(
             ctx,
             batch=batch,
