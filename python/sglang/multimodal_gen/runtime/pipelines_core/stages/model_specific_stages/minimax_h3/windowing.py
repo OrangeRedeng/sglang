@@ -518,8 +518,15 @@ def half_shift_plan(frames, overlap, count, policy, seam):
     else:
         ranges = n_window_ranges(frames, overlap, count)
         shared = ranges[0][1] - ranges[1][0]
-    radius = max(1, shared // 2) if seam == "half-overlap" else (frames + (count - 1) * shared) // (2 * count)
-    offsets = tuple(None if mode == "G" else offset for mode, offset in zip(policy, (0, radius, -radius, 0), strict=True))
+    radius = (
+        max(1, shared // 2)
+        if seam == "half-overlap"
+        else (frames + (count - 1) * shared) // (2 * count)
+    )
+    offsets = tuple(
+        None if mode == "G" else offset
+        for mode, offset in zip(policy, (0, radius, -radius, 0), strict=True)
+    )
     for offset in set(offsets) - {None}:
         if count == 2:
             if not 0 < left + offset < frames - shared:
@@ -669,10 +676,16 @@ class WindowPredictions:
             module.synchronize(video.device)
             diagnostic_start = time.perf_counter()
         local_error = None
-        outputs = []
-        for index, window in enumerate(self.windows):
+        outputs = [None] * len(self.windows)
+        order = range(len(self.windows))
+        if os.getenv("SGLANG_H3_INTERLEAVE_WINDOWS") == "1":
+            if wp != 1:
+                raise ValueError("Interleaved windows require one resident group")
+            if step % 2:
+                order = reversed(order)
+        for index in order:
+            window = self.windows[index]
             if group is not None and (index not in owned or local_error is not None):
-                outputs.append(None)
                 continue
             try:
                 tag = f"h3_window_s{step}_w{index}"
@@ -740,12 +753,11 @@ class WindowPredictions:
                         a = a.reshape(window.input_audio.shape[0], -1, a.shape[-1])[
                             :, window.crop_audio
                         ].reshape(-1, a.shape[-1])
-                    outputs.append((v, a))
+                    outputs[index] = (v, a)
             except Exception as error:
                 if group is None:
                     raise
                 local_error = error
-                outputs.append(None)
                 continue
             if group is not None:
                 from sglang.multimodal_gen.runtime.distributed import get_world_rank

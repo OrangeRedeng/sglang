@@ -95,7 +95,8 @@ def test_confidence_partition_and_native_audio(monkeypatch, count):
 
 
 @pytest.mark.parametrize("count", [3, 4])
-def test_four_global_updates_with_confidence_windows(monkeypatch, count):
+@pytest.mark.parametrize("interleave", [False, True])
+def test_four_global_updates_with_confidence_windows(monkeypatch, count, interleave):
     from types import SimpleNamespace
     from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.denoise_loop import (
         MiniMaxH3DenoiseBranch,
@@ -131,9 +132,17 @@ def test_four_global_updates_with_confidence_windows(monkeypatch, count):
         window_count=count,
     )
     forwards, updates = [], []
+    monkeypatch.setenv("SGLANG_H3_INTERLEAVE_WINDOWS", str(int(interleave)))
+    for index, window in enumerate(plan.windows):
+        original = window.branch.forward_kwargs
+
+        def identified(*args, original=original, index=index, **kwargs):
+            return dict(original(*args, **kwargs), test_window=index)
+
+        monkeypatch.setattr(window.branch, "forward_kwargs", identified)
 
     def forward(model, kwargs, step):
-        forwards.append(step)
+        forwards.append((step, kwargs["test_window"]))
         return (
             torch.zeros(kwargs["img_pos_info"]["position_ids"].numel(), 96),
             torch.zeros(kwargs["audio_pos_info"]["position_ids"].numel(), 32),
@@ -160,11 +169,32 @@ def test_four_global_updates_with_confidence_windows(monkeypatch, count):
         on_step=lambda step, video, audio: updates.append(step),
     )
     assert updates == [0, 1, 2, 3]
-    assert forwards == [step for step in range(4) for _ in range(count)]
+    assert forwards == [
+        (step, index)
+        for step in range(4)
+        for index in (
+            range(count - 1, -1, -1) if interleave and step % 2 else range(count)
+        )
+    ]
     assert all(torch.isfinite(value).all() for value in output)
 
 
-@pytest.mark.parametrize("count,expected_half_overlap,expected_half_window", [(2,4,29),(3,1,18),(4,1,14)])
-def test_half_shift_keeps_fixed_and_global_steps(count, expected_half_overlap, expected_half_window):
-    assert half_shift_plan(107, 0.08, count, "LGLL", "half-overlap") == (0,None,-expected_half_overlap,0)
-    assert half_shift_plan(107, 0.08, count, "LLGL", "half-window") == (0,expected_half_window,None,0)
+@pytest.mark.parametrize(
+    "count,expected_half_overlap,expected_half_window",
+    [(2, 4, 29), (3, 1, 18), (4, 1, 14)],
+)
+def test_half_shift_keeps_fixed_and_global_steps(
+    count, expected_half_overlap, expected_half_window
+):
+    assert half_shift_plan(107, 0.08, count, "LGLL", "half-overlap") == (
+        0,
+        None,
+        -expected_half_overlap,
+        0,
+    )
+    assert half_shift_plan(107, 0.08, count, "LLGL", "half-window") == (
+        0,
+        expected_half_window,
+        None,
+        0,
+    )
