@@ -53,10 +53,20 @@ def prepare_windows(
     blend=None,
     audio_halo=None,
     audio_blend=None,
+    coordinate_cache=None,
+    index_cache=None,
 ):
     frames, height, width = latent_shape
     frame_rows = packed["img_pos"].numel() // frames
     audio_pos = packed["audio_pos"].reshape(-1, audio_t)
+    audio_index = None
+    if index_cache is not None:
+        key = tuple(audio_pos.shape)
+        if key not in index_cache:
+            if len(index_cache) >= 8:
+                index_cache.pop(next(iter(index_cache)))
+            index_cache[key] = torch.arange(audio_pos.numel()).reshape_as(audio_pos)
+        audio_index = index_cache[key]
     positions = packed["img_position_ids"]
     if window_count not in (1, 2, 3, 4, 5, 6, 8):
         raise ValueError("H3 supports 2, 3, 4, 5, 6 or 8 temporal windows")
@@ -162,7 +172,11 @@ def prepare_windows(
     windows = []
     for v_start, v_stop, a_start, a_stop in ranges:
         video = slice(v_start * frame_rows, v_stop * frame_rows)
-        audio = torch.arange(audio_pos.numel()).reshape_as(audio_pos)[:, a_start:a_stop]
+        audio = (
+            audio_index
+            if audio_index is not None
+            else torch.arange(audio_pos.numel()).reshape_as(audio_pos)
+        )[:, a_start:a_stop]
         anchor_frames = (
             [
                 i
@@ -199,6 +213,7 @@ def prepare_windows(
             latent_w=width,
             audio_t=a_stop - a_start + len(anchor_audio),
             include_keyframe_cond=False,
+            coordinate_cache=coordinate_cache,
         )
         # Repack physical rows while keeping the original multimodal RoPE IDs.
         local = torch.cat((layout["text_pos"], layout["audio_pos"], layout["img_pos"]))
@@ -234,8 +249,11 @@ def prepare_windows(
                 timesteps,
                 context.to(device) if context is not None else None,
                 (
-                    torch.arange(audio_pos.numel())
-                    .reshape_as(audio_pos)[:, anchor_audio]
+                    (
+                        audio_index
+                        if audio_index is not None
+                        else torch.arange(audio_pos.numel()).reshape_as(audio_pos)
+                    )[:, anchor_audio]
                     .to(device)
                     .contiguous()
                     if anchor_audio
@@ -280,8 +298,11 @@ def prepare_windows(
             window.crop_audio = slice(left - a0, right - a0)
             window.video = slice(start * frame_rows, stop * frame_rows)
             window.audio = (
-                torch.arange(audio_pos.numel())
-                .reshape_as(audio_pos)[:, left:right]
+                (
+                    audio_index
+                    if audio_index is not None
+                    else torch.arange(audio_pos.numel()).reshape_as(audio_pos)
+                )[:, left:right]
                 .to(device)
                 .contiguous()
             )
@@ -488,6 +509,24 @@ def boundary_offsets(frames, overlap, window_count=2):
     left = (frames - shared) // 2
     radius = min(max(1, frames // 20), left - 1, frames - shared - left - 1)
     return (0, radius, -radius) if radius > 0 else (0,)
+
+
+def half_shift_plan(frames, overlap, count, policy, seam):
+    if count == 2:
+        shared = min(frames - 2, max(1, round(frames * overlap)))
+        left = (frames - shared) // 2
+    else:
+        ranges = n_window_ranges(frames, overlap, count)
+        shared = ranges[0][1] - ranges[1][0]
+    radius = max(1, shared // 2) if seam == "half-overlap" else (frames + (count - 1) * shared) // (2 * count)
+    offsets = tuple(None if mode == "G" else offset for mode, offset in zip(policy, (0, radius, -radius, 0), strict=True))
+    for offset in set(offsets) - {None}:
+        if count == 2:
+            if not 0 < left + offset < frames - shared:
+                raise ValueError("H3 window offset leaves an empty exclusive region")
+        else:
+            n_window_ranges(frames, overlap, count, offset)
+    return offsets
 
 
 def boundary_costs(plans, video, audio):

@@ -8,6 +8,7 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.m
     minimax_h3_packed_sequence,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+    half_shift_plan,
     independent_boundary_offsets,
     n_window_ranges,
     halo_ranges,
@@ -161,3 +162,9 @@ def test_four_global_updates_with_confidence_windows(monkeypatch, count):
     assert updates == [0, 1, 2, 3]
     assert forwards == [step for step in range(4) for _ in range(count)]
     assert all(torch.isfinite(value).all() for value in output)
+
+
+@pytest.mark.parametrize("count,expected_half_overlap,expected_half_window", [(2,4,29),(3,1,18),(4,1,14)])
+def test_half_shift_keeps_fixed_and_global_steps(count, expected_half_overlap, expected_half_window):
+    assert half_shift_plan(107, 0.08, count, "LGLL", "half-overlap") == (0,None,-expected_half_overlap,0)
+    assert half_shift_plan(107, 0.08, count, "LLGL", "half-window") == (0,expected_half_window,None,0)

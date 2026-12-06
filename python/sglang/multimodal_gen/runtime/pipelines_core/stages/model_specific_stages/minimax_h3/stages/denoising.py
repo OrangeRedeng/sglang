@@ -833,6 +833,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             minimax_h3_denoise_loop,
         )
 
+        prepost_case = os.getenv("SGLANG_H3_PREPOST_CASE", "P0")
+        if prepost_case not in ("P0", "P1", "P2"):
+            raise ValueError("Supported pre/post cases: P0, P1, P2")
+        coordinate_cache = {} if prepost_case == "P1" else None
+        index_cache = {} if prepost_case == "P2" else None
         ctx = _resolve_full_loop_context(batch)
         wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
         if wp not in (1, 2, 4):
@@ -1149,6 +1154,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         boundary_offsets,
                         boundary_costs,
                         choose_boundary,
+                        half_shift_plan,
                         independent_boundary_offsets,
                         prepare_windows,
                     )
@@ -1174,12 +1180,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 "H3 window policy needs one G/L per step and at least one L"
                             )
                     seam_policy = os.getenv("SGLANG_H3_SEAM_POLICY", "fixed")
+                    half_shift = seam_policy in ("half-overlap", "half-window")
                     if seam_policy not in (
                         "fixed",
                         "shifted",
                         "adaptive",
                         "context",
                         "cosine",
+                        "half-overlap",
+                        "half-window",
                     ):
                         raise ValueError("Invalid H3 seam policy")
                     if seam_policy != "fixed" and mode != "global-local":
@@ -1189,7 +1198,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     if (
                         not r5
                         and window_count >= 3
-                        and seam_policy not in ("fixed", "shifted")
+                        and seam_policy not in ("fixed", "shifted", "cosine", "half-overlap", "half-window")
                     ):
                         raise ValueError(
                             "Multiple H3 windows support only fixed/shifted seams"
@@ -1211,11 +1220,18 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             "WP requires balanced LLLL or fixed WP2 W4 PLRL/PRLL"
                         )
                     overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
+                    step_offsets = None
+                    if half_shift:
+                        if r5 or wp != 1 or num_steps != 4 or set(window_policy) - {"G", "L"}:
+                            raise ValueError("Half shifts require four-step sequential G/L windowing")
+                        step_offsets = half_shift_plan(ctx.latent_t, overlap, window_count, window_policy, seam_policy)
                     offsets = (
                         boundary_offsets(ctx.latent_t, overlap, window_count)
                         if seam_policy in ("shifted", "adaptive")
                         else (0,)
                     )
+                    if step_offsets is not None:
+                        offsets = tuple(dict.fromkeys((0, *(off for off in step_offsets if off is not None))))
                     plans = {}
                     specs = None
                     if r5:
@@ -1249,6 +1265,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             audio_t=ctx.audio_t,
                             sigmas=ctx.sigmas,
                             overlap=spec.get("overlap", overlap),
+                            coordinate_cache=coordinate_cache,
+                            index_cache=index_cache,
                             device=device,
                             full_window=mode == "repack" or spec.get("count") == 1,
                             offset=offset,
@@ -1332,7 +1350,10 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         scores = None
                         decision_ms = None
                         reason = "fixed"
-                        if seam_policy == "shifted" and len(offsets) == 3:
+                        if step_offsets is not None:
+                            offset = step_offsets[step]
+                            reason = seam_policy
+                        elif seam_policy == "shifted" and len(offsets) == 3:
                             offset = (0, offsets[1], offsets[2], 0)[step % 4]
                             reason = "step_schedule"
                         elif seam_policy == "adaptive" and step and len(offsets) > 1:
@@ -1766,6 +1787,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         rollout_ctx.collector.build_trajectory_data()
                     )
         finally:
+            for cache in (coordinate_cache, index_cache):
+                if cache is not None:
+                    cache.clear()
             for hook in block_hooks:
                 hook.remove()
             self._finish_active_component_use()

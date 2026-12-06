@@ -75,6 +75,7 @@ def _blocks():
         block.mlp = _Identity()
         block.adaln_proj = None
         block.preserve_input_for_cache_dit = True
+        block._npu_fused_modulation = False
         blocks.append(block)
     return blocks
 

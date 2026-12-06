@@ -13,7 +13,7 @@ if [[ ${1:-} != --inside ]]; then
     script=test/manual/minimax_h3_realtime/research/run_a3_windowing.sh
     command -v docker >/dev/null || { echo "Run this on the A3 Docker host." >&2; exit 1; }
     env_args=()
-    for key in SGLANG_H3_WINDOW_QUALITY H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
+    for key in SGLANG_H3_PREPOST_CASE SGLANG_H3_CONTINUATION_RECEIPTS SGLANG_H3_WINDOW_QUALITY H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
@@ -274,8 +274,8 @@ case "$SGLANG_H3_WINDOW_COUNT" in
     2) ;;
     3|4|5|6|8)
         if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local ||
-              ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted)$ ]]; then
-            echo "Multiple windows require W2–W4 and fixed/shifted seams." >&2; exit 2
+              ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted|cosine|half-overlap|half-window)$ ]]; then
+            echo "Multiple windows require a supported global-local seam policy." >&2; exit 2
         fi
         ;;
     *) echo "SGLANG_H3_WINDOW_COUNT must be 2, 3, 4, 5, 6 or 8." >&2; exit 2 ;;
