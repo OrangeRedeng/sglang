@@ -118,13 +118,15 @@ def test_continuation_runs_native_jobs_and_reuses_generated_boundary(
     monkeypatch.setattr(
         chunks,
         "probe_media",
-        lambda path: dict(
+        lambda path, **_kwargs: dict(
             fps=24,
             frames=362 if path.name == "output.mp4" else 124,
             width=1344,
             height=768,
             duration_s=362 / 24,
             audio_duration_s=362 / 24,
+            audio_sample_rate=32000,
+            audio_channels=2,
         ),
     )
     result = chunks.generate(cfg, tmp_path / "result")
@@ -146,7 +148,7 @@ def test_trim_uses_matching_video_audio_intervals(tmp_path, monkeypatch):
     chunks.trim_chunk(Path("raw.mp4"), task, Path("trim.mkv"), 10)
     graph = commands[0][commands[0].index("-filter_complex") + 1]
     assert "start_frame=1:end_frame=124" in graph
-    assert "atrim=start=0.041666666667:end=5.166666666667" in graph
+    assert "atrim=start_sample=1333:end_sample=165333" in graph
 
 
 def test_parallel_jobs_use_two_endpoint_groups_and_shared_anchors(
@@ -192,13 +194,15 @@ def test_parallel_jobs_use_two_endpoint_groups_and_shared_anchors(
     monkeypatch.setattr(
         chunks,
         "probe_media",
-        lambda path: dict(
+        lambda path, **_kwargs: dict(
             fps=24,
             frames=362 if path.name == "output.mp4" else 124,
             width=1344,
             height=768,
             duration_s=362 / 24,
             audio_duration_s=362 / 24,
+            audio_sample_rate=32000,
+            audio_channels=2,
         ),
     )
     result = chunks.generate(cfg, tmp_path / "parallel")

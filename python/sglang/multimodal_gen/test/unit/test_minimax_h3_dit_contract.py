@@ -328,6 +328,7 @@ class _KwargIdentity(torch.nn.Module):
 def test_cache_dit_preservation_only_makes_first_gate_out_of_place():
     block = MiniMaxH3DiTBlock.__new__(MiniMaxH3DiTBlock)
     torch.nn.Module.__init__(block)
+    block._npu_fused_modulation = False
     block.norm1 = torch.nn.Identity()
     block.norm2 = torch.nn.Identity()
     block.attn = _KwargIdentity()
@@ -1142,6 +1143,7 @@ def test_eager_attention_section_is_hidden_from_dynamo():
 
 
 @pytest.mark.parametrize("name", ["video_out", "audio_out"])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph replay")
 def test_pdd_graph_replay_uses_live_step_and_input(name):
     """Replaying a graph must select the current PDD head, not the captured one."""
     from sglang.multimodal_gen.runtime.breakable_cuda_graph.runner import (
@@ -1180,6 +1182,7 @@ def test_pdd_graph_replay_uses_live_step_and_input(name):
 
 
 @pytest.mark.parametrize("num_timesteps", [1, 2])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph replay")
 def test_adaln_graph_replay_uses_live_plan_slot(num_timesteps):
     """A device plan index must capture without a host sync and stay live on replay."""
     from sglang.multimodal_gen.configs.models.dits.minimax_h3 import (

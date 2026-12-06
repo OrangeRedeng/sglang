@@ -212,6 +212,8 @@ def probe_media(path, *, require_stream_durations=False):
         frames=int(video["nb_read_frames"]),
         duration_s=float(video.get("duration", probe["format"]["duration"])),
         audio_duration_s=float(audio.get("duration", probe["format"]["duration"])),
+        audio_sample_rate=int(audio["sample_rate"]),
+        audio_channels=int(audio["channels"]),
     )
 
 

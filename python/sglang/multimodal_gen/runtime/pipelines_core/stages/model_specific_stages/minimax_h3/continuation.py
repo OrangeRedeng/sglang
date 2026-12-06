@@ -8,10 +8,11 @@ packed_sequence.py (Apache-2.0). Upstream credits ComfyUI-Minimax-H3-Continuatio
 https://github.com/ttulttul/ComfyUI-Minimax-H3-Continuation
 """
 
+import json
+import os
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
-import os
 
 import torch
 
@@ -139,6 +140,12 @@ def run_latent_continuation(stage, batch, server_args):
     clean_a = torch.empty(noise_a.shape, dtype=torch.float32, device=device)
     committed_v = committed_a = 0
     emb = ctx.embeddings["positive"]
+    case = os.getenv("SGLANG_H3_PREPOST_CASE", "P0")
+    if case not in ("P0", "P1", "P2"):
+        raise ValueError("Supported pre/post cases: P0, P1, P2")
+    if case == "P2":
+        raise ValueError("P2 index reuse applies to whole-DiT windowing only")
+    coordinate_cache = {} if case == "P1" else None
     receipts = []
     anchors = []
     bridge_sources = []
@@ -228,7 +235,9 @@ def run_latent_continuation(stage, batch, server_args):
                     )
             if index == 0:
                 packed = minimax_h3_packed_sequence(
-                    **geometry, include_keyframe_cond=False
+                    **geometry,
+                    include_keyframe_cond=False,
+                    coordinate_cache=coordinate_cache,
                 )
             else:
                 guide_v = clean_v[v0:committed_v].reshape(-1, 96)
@@ -268,6 +277,7 @@ def run_latent_continuation(stage, batch, server_args):
                         ),
                     ],
                     temporal_offset=window.start * (40.0 / 24.0),
+                    coordinate_cache=coordinate_cache,
                 )
             tags = packed["token_tags"]
             tags[packed["text_pos"].view(-1)] = (
@@ -454,6 +464,13 @@ def run_latent_continuation(stage, batch, server_args):
                 ),
             )
         batch.extra["minimax_h3_continuation_receipt"] = receipts
+        if os.getenv("SGLANG_H3_CONTINUATION_RECEIPTS") == "1":
+            logger.info(
+                "H3_CONTINUATION_RECEIPT %s",
+                json.dumps(dict(request_id=batch.request_id, rank=get_world_rank(), chunks=receipts)),
+                main_process_only=False,
+                local_main_process_only=False,
+            )
         logger.info(
             "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
             batch.request_id,
@@ -484,6 +501,8 @@ def run_latent_continuation(stage, batch, server_args):
     finally:
         anchors.clear()
         bridge_sources.clear()
+        if coordinate_cache is not None:
+            coordinate_cache.clear()
         for hook in hooks:
             hook.remove()
         stage._finish_active_component_use()

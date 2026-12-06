@@ -833,6 +833,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             minimax_h3_denoise_loop,
         )
 
+        prepost_case = os.getenv("SGLANG_H3_PREPOST_CASE", "P0")
+        if prepost_case not in ("P0", "P1", "P2"):
+            raise ValueError("Supported pre/post cases: P0, P1, P2")
+        coordinate_cache = {} if prepost_case == "P1" else None
+        index_cache = {} if prepost_case == "P2" else None
         ctx = _resolve_full_loop_context(batch)
         wp = int(os.getenv("SGLANG_H3_WINDOW_PARALLEL", "1"))
         if wp not in (1, 2, 4):
@@ -1246,6 +1251,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             audio_t=ctx.audio_t,
                             sigmas=ctx.sigmas,
                             overlap=spec.get("overlap", overlap),
+                            coordinate_cache=coordinate_cache,
+                            index_cache=index_cache,
                             device=device,
                             full_window=mode == "repack" or spec.get("count") == 1,
                             offset=offset,
@@ -1694,6 +1701,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         rollout_ctx.collector.build_trajectory_data()
                     )
         finally:
+            for cache in (coordinate_cache, index_cache):
+                if cache is not None:
+                    cache.clear()
             for hook in block_hooks:
                 hook.remove()
             self._finish_active_component_use()

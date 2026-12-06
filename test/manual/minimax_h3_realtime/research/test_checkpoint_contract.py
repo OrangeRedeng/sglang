@@ -97,6 +97,15 @@ def test_launcher_argv_and_runtime_lora_rejection(tmp_path, monkeypatch, family)
     sglang.chmod(0o700)
     ffprobe = tmp_path / "ffprobe"
     ffprobe.symlink_to(sglang)
+    git = tmp_path / "git"
+    git.write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        '  "rev-parse HEAD") printf "%040d\\n" 1 ;;\n'
+        '  "rev-parse --show-toplevel") pwd ;;\n'
+        '  "diff --quiet HEAD"|"diff --binary HEAD"|"ls-files --others --exclude-standard") exit 0 ;;\n'
+        '  *) exit 2 ;;\nesac\n'
+    )
+    git.chmod(0o700)
     import os
     import socket
 
@@ -117,7 +126,8 @@ def test_launcher_argv_and_runtime_lora_rejection(tmp_path, monkeypatch, family)
         "B0",
         str(tmp_path / "case"),
     ]
-    result = subprocess.run(command, capture_output=True, text=True, check=True)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
     assert model_id(identity) in result.stdout.splitlines()
     assert "--lora" not in result.stdout
     args = result.stdout.splitlines()
