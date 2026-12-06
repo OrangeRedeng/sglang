@@ -135,6 +135,7 @@ class AscendSparseAttentionMetadata(AttentionMetadata):
     mxfp4_dst_type_max: float = 0.0
     mxfp4_scale_alg: int | None = None
     dense_kwargs: dict = field(default_factory=lambda: {"precision": "bf16"})
+    execution_counts: dict[str, int] | None = field(default=None, repr=False)
 
 
 class AscendSparseAttentionMetadataBuilder(AttentionMetadataBuilder):
@@ -331,6 +332,10 @@ class AscendSparseAttentionImpl(AttentionImpl):
                 self._dense_backend.__name__,
                 config["precision"],
             )
+        if self._dense_uses_laser and self.packed_trailing_padding:
+            return self._dense_impl.forward(
+                query, key, value, self._dense_metadata, preserve_bf16_range=True
+            )
         return self._dense_impl.forward(query, key, value, self._dense_metadata)
 
     def _sparse_attention(self, query, key, value, metadata):
@@ -371,18 +376,19 @@ class AscendSparseAttentionImpl(AttentionImpl):
             metadata.sparse_type,
             metadata.precision,
         )
-        return torch.cat(
-            [
+        outputs = []
+        for index in range(query.shape[0]):
+            outputs.append(
                 sparse_attention(
                     query[index : index + 1].contiguous(),
                     key[index : index + 1].contiguous(),
                     value[index : index + 1].contiguous(),
                     **options,
                 )
-                for index in range(query.shape[0])
-            ],
-            dim=0,
-        )
+            )
+            if metadata.execution_counts is not None:
+                metadata.execution_counts["mindiesd.sparse_attention"] += 1
+        return torch.cat(outputs, dim=0)
 
     def forward(self, query, key, value, attn_metadata):
         if not isinstance(attn_metadata, AscendSparseAttentionMetadata):
@@ -401,7 +407,10 @@ class AscendSparseAttentionImpl(AttentionImpl):
             or attn_metadata.sparsity == 0
             or attn_metadata.video_spans == []
         ):
-            return self._dense_attention(query, key, value, attn_metadata)
+            output = self._dense_attention(query, key, value, attn_metadata)
+            if attn_metadata.execution_counts is not None:
+                attn_metadata.execution_counts["dense_executor"] += 1
+            return output
         return self._sparse_attention(query, key, value, attn_metadata)
 
     def forward_varlen(

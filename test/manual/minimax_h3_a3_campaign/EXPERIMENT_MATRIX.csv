@@ -1,0 +1,28 @@
+ID,track,configuration,primary_change,required_flags_or_values,screening_repeats,notes
+Q0,quality,historical #49353 eager BF16,reference path,exact source SHA; same checkpoint/prompt/seed,1,Restore full SHA; quality control
+Q1,quality,current exact,current reference path,quality=exact,1,Compare captured activations and noise_pred
+Q2,quality,current lossless,quality-gated fusion,quality=lossless,1,Only after Q0/Q1 are valid
+S0,sparse,RFv3 forced dense BF16,dense control,sparse_type=rf_v3;precision=bf16;block_size=128;sparsity=0.6;skip_first_steps=4;skip_last_steps=0,1,Same backend and packed Laser path as the skipped steps in S1 and S2
+S1,sparse,RFv3 BF16 3 sparse steps,sparse dispatch,sparse_type=rf_v3;precision=bf16;sparsity=0.6;skip_first_steps=1;skip_last_steps=0,1,Must prove MindIE operator call
+S2,sparse,RFv3 BF16 2 sparse steps,sparse dispatch,sparse_type=rf_v3;precision=bf16;sparsity=0.6;skip_first_steps=1;skip_last_steps=1,1,Must prove MindIE operator call
+S3,sparse,RFv3 MIX,precision variant,sparse_type=rf_v3;precision=mix;block_size=128;sparsity=0.6;skip_first_steps=1;skip_last_steps=0,1,Only if installed operator supports A3
+S4,sparse,RFv3 MXFP4,precision variant,sparse_type=rf_v3;precision=mxfp4;block_size=256;sparsity=0.6;skip_first_steps=1;skip_last_steps=0,1,Only if installed operator supports A3
+C3-A0-o22,chunk,"3 windows, local guide only",control,window_frames=141;overlap_frames=22;memory=A0,1,12 updates / 12 DiT forwards expected
+C3-A1-o22,chunk,3 windows + G0,persistent first-chunk anchor,window_frames=141;overlap_frames=22;memory=A1,1,12 updates / 12 DiT forwards expected
+C3-A2-o22,chunk,3 windows + G0/G1,two persistent anchors,window_frames=141;overlap_frames=22;memory=A2,1,12 updates / 12 DiT forwards expected
+C3-A3-o22,chunk,3 windows + G0/G1 + bridge,longer-range bridge,window_frames=141;overlap_frames=22;memory=A3,1,12 updates / 12 DiT forwards expected
+C3-A0-o39,chunk,"3 windows, overlap 39",overlap ablation,window_frames=158;overlap_frames=39;memory=A0,1,Only if overlap 22 indicates seam issue
+C3-A1-o39,chunk,"3 windows + G0, overlap 39",memory/overlap interaction,window_frames=158;overlap_frames=39;memory=A1,1,Only if previous cases justify
+C2-A0-o22,chunk,2 windows,fewer chunk boundaries,window_frames=192;overlap_frames=22;memory=A0,1,Optional
+C4-A0-o22,chunk,4 windows,shorter chunks,window_frames=107;overlap_frames=22;memory=A0,1,Optional
+C5-A0-o22,chunk,5 windows,shorter chunks,window_frames=90;overlap_frames=22;memory=A0,1,Optional when memory or quality warrants it
+W0,window,W3 LLLL fixed,control,window_count=3;policy=LLLL;seam=fixed;overlap=0.08,1,12 local forwards expected
+W1,window,GLLL,global step 0,window_count=3;policy=GLLL;seam=fixed;fusion=linear,1,1 global + 9 local forwards expected
+W2,window,LLGL,global step 2,window_count=3;policy=LLGL;seam=fixed;fusion=linear,1,1 global + 9 local forwards expected
+W3,window,HOS half-overlap shift,step-dependent boundary offset,window_count=3;policy=LLLL;seam=half-overlap;fusion=linear,1,Reject invalid geometry
+W4,window,HWS half-window shift,step-dependent boundary offset,window_count=3;policy=LLLL;seam=half-window;fusion=linear,1,Only if no empty exclusive windows
+W5,window,cosine fusion,overlap ramp,window_count=3;policy=LLLL;seam=fixed;fusion=cosine,1,Keep geometry fixed
+W6,window,confidence fusion,center-weight overlap,window_count=3;policy=LLLL;seam=fixed;fusion=confidence-fusion,1,Only fixed LLLL/W3/WP1 path unless expanded safely
+W7,window,independent seams,latent-energy boundary selection,window_count=3;policy=LLLL;seam=independent-seams;fusion=linear,1,Deferred until earlier mechanisms justify host synchronization
+F1,final,best chunking candidate,confirmation,"same source/model/prompt; seeds 1101, 1102, 1103",3,At least two prompts across finalists
+F2,final,best windowing candidate,confirmation,"same source/model/prompt; seeds 1101, 1102, 1103",3,At least two prompts across finalists

@@ -5,11 +5,14 @@ single-branch execution, and payload validation.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
+from hashlib import sha256
 from typing import Any
 
 import torch
@@ -41,6 +44,7 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.denoising import (
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.constants import (
     MINIMAX_H3_HIGH_QUALITY_CACHE_DIT_PHASES,
+    MINIMAX_H3_SIGMAS_EXTRA_KEY,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.resolved_plan import (
     minimax_h3_plan_from_batch,
@@ -60,10 +64,80 @@ from sglang.multimodal_gen.runtime.platforms import (
 )
 from sglang.multimodal_gen.runtime.server_args import ServerArgs
 from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
+from sglang.multimodal_gen.runtime.utils.minimax_h3_diagnostics import capture_dit
 from sglang.multimodal_gen.runtime.utils.nvtx_pytorch_hooks import maybe_nvtx_range
 from sglang.multimodal_gen.runtime.utils.perf_logger import StageProfiler
 
 logger = init_logger(__name__)
+
+
+def _ascend_sparse_smoke_layout(metadata, kwargs):
+    spans = metadata.video_spans or ()
+    if len(spans) != 1:
+        raise ValueError("Ascend sparse smoke receipts require one T2VA video span")
+    span = spans[0]
+    start = span["start"]
+    stop = start + math.prod(span["latent_shape"])
+    bounds = kwargs["packed_seq_params"]["cu_seqlens_q_host"]
+    if len(bounds) != 3 or stop != bounds[1]:
+        raise ValueError("Ascend sparse smoke video must end at the live packed bound")
+    target = kwargs["img_pos_for_infer_output_info"]["position_ids"]
+    visual = kwargs["img_pos_info"]["position_ids"]
+    expected = torch.arange(start, stop, device=target.device, dtype=target.dtype)
+    if not torch.equal(target, expected) or not torch.equal(visual, expected):
+        raise ValueError(
+            "Ascend sparse smoke span must contain only generated video rows"
+        )
+    counts = {}
+    for kind in ("text", "audio"):
+        positions = kwargs[f"{kind}_pos_info"]["position_ids"]
+        if (
+            not positions.numel()
+            or int(positions.min()) < 0
+            or int(positions.max()) >= start
+        ):
+            raise ValueError(
+                f"Ascend sparse smoke {kind} rows must precede the video span"
+            )
+        counts[f"{kind}_rows"] = positions.numel()
+    return dict(video_span=span, live_rows=stop, padded_rows=bounds[-1], **counts)
+
+
+@contextmanager
+def _ascend_sparse_receipt(metadata, batch, kwargs):
+    from sglang.multimodal_gen.runtime.distributed import get_world_rank
+
+    metadata.execution_counts = {"dense_executor": 0, "mindiesd.sparse_attention": 0}
+    status = "error"
+    layout = None
+    try:
+        layout = _ascend_sparse_smoke_layout(metadata, kwargs)
+        yield
+        status = "returned"
+    finally:
+        logger.info(
+            "H3_ASCEND_SPARSE_RECEIPT %s",
+            json.dumps(
+                dict(
+                    request_id=batch.request_id,
+                    rank=get_world_rank(),
+                    step=metadata.current_timestep,
+                    num_steps=metadata.num_steps,
+                    sparse_type=metadata.sparse_type,
+                    precision=metadata.precision,
+                    block_size=metadata.block_size,
+                    sparsity=metadata.sparsity,
+                    skip_first_steps=metadata.skip_first_steps,
+                    skip_last_steps=metadata.skip_last_steps,
+                    status=status,
+                    calls=metadata.execution_counts,
+                    layout=layout,
+                )
+            ),
+            main_process_only=False,
+            local_main_process_only=False,
+        )
+
 
 _REF2VA_VIDEO_CHAINS = {
     "video.reference_preserve",
@@ -1229,6 +1303,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
         if not isinstance(backend_enum, AttentionBackendEnum):
             backend = getattr(self, "attn_backend", None)
             backend_enum = backend.get_enum() if backend is not None else None
+        sparse_receipts = False
         if backend_enum == AttentionBackendEnum.ASCEND_SPARSE_ATTN:
             from sglang.multimodal_gen.runtime.layers.attention.backends.ascend_sparse_attn import (
                 AscendSparseAttentionMetadataBuilder,
@@ -1244,6 +1319,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             attn_metadata = AscendSparseAttentionMetadataBuilder().build(
                 **metadata_kwargs
             )
+            sparse_receipts = os.getenv("SGLANG_H3_ASCEND_SPARSE_RECEIPTS") == "1"
         with set_forward_context(
             current_timestep=step_index,
             attn_metadata=(
@@ -1253,6 +1329,71 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             ),
             forward_batch=batch,
         ):
+            capture_directory = os.getenv("SGLANG_H3_CAPTURE_DIT_DIR")
+            if (sparse_receipts or capture_directory) and not getattr(
+                batch, "is_warmup", False
+            ):
+                if sparse_receipts and capture_directory:
+                    raise ValueError(
+                        "Run sparse receipts and activation capture separately"
+                    )
+                if (
+                    self.server_args.enable_torch_compile
+                    or self.server_args.enable_breakable_cuda_graph
+                    or self._cache_dit_requested_for_batch(batch)
+                    or getattr(self, "dwd_output", False)
+                    or getattr(batch, "enable_spectrum", False)
+                    or getattr(
+                        getattr(batch, "sampling_params", None),
+                        "enable_spectrum",
+                        False,
+                    )
+                ):
+                    raise ValueError(
+                        "MiniMax H3 diagnostics require native eager DiT execution"
+                    )
+                if sparse_receipts:
+                    with _ascend_sparse_receipt(attn_metadata, batch, call_kwargs):
+                        return model(**call_kwargs)
+                from sglang.multimodal_gen.runtime.distributed import get_world_rank
+
+                plan = minimax_h3_plan_from_batch(batch)
+                if plan is None or plan.task != "t2va" or plan.materials:
+                    raise ValueError("DiT capture requires unconditioned native T2VA")
+                workload = dict(
+                    checkpoint_sha256=os.getenv(
+                        "SGLANG_H3_CAPTURE_CHECKPOINT_SHA256", ""
+                    ),
+                    prompt_sha256=sha256(plan.prompt.encode()).hexdigest(),
+                    seed=plan.seed,
+                    task=plan.task,
+                    shape={
+                        key: plan.shape[key]
+                        for key in ("height", "width", "frame_count")
+                    },
+                    sigmas={
+                        key: list(batch.extra[MINIMAX_H3_SIGMAS_EXTRA_KEY][key])
+                        for key in ("video", "audio")
+                    },
+                    topology=[
+                        self.server_args.num_gpus,
+                        self.server_args.tp_size,
+                        self.server_args.ulysses_degree,
+                        self.server_args.ring_degree,
+                    ],
+                )
+                with capture_dit(
+                    capture_directory,
+                    model,
+                    batch.request_id,
+                    get_world_rank(),
+                    step_index,
+                    workload=workload,
+                    local_layout=call_kwargs.get("local_embedding_layout"),
+                ) as capture:
+                    output = model(**call_kwargs)
+                    capture(output)
+                    return output
             if (
                 getattr(self, "dwd_output", False)
                 and num_steps is not None

@@ -1,0 +1,775 @@
+{
+  "launch_authorized": false,
+  "device_budget_minutes": 600,
+  "phases": [
+    {
+      "phase": "preflight",
+      "start_minute": 0,
+      "end_minute": 40,
+      "exit_gate": "source, checkpoint, LightVAE12 and software verified",
+      "cases": []
+    },
+    {
+      "phase": "quality",
+      "start_minute": 40,
+      "end_minute": 110,
+      "exit_gate": "trusted eager baseline and numerical parity",
+      "cases": [
+        "Q0",
+        "Q1",
+        "Q2"
+      ]
+    },
+    {
+      "phase": "sparse",
+      "start_minute": 110,
+      "end_minute": 170,
+      "exit_gate": "operator inventory, wrapper receipts and native device trace",
+      "cases": [
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ]
+    },
+    {
+      "phase": "chunking",
+      "start_minute": 170,
+      "end_minute": 320,
+      "exit_gate": "quality screening before optional cases",
+      "cases": [
+        "C3-A0-o22",
+        "C3-A1-o22",
+        "C3-A2-o22",
+        "C3-A3-o22",
+        "C3-A0-o39",
+        "C3-A1-o39",
+        "C2-A0-o22",
+        "C4-A0-o22",
+        "C5-A0-o22"
+      ]
+    },
+    {
+      "phase": "windowing",
+      "start_minute": 320,
+      "end_minute": 480,
+      "exit_gate": "quality screening before optional cases",
+      "cases": [
+        "W0",
+        "W1",
+        "W2",
+        "W3",
+        "W4",
+        "W5",
+        "W6",
+        "W7"
+      ]
+    },
+    {
+      "phase": "finalists",
+      "start_minute": 480,
+      "end_minute": 560,
+      "exit_gate": "three seeds and at least two prompts",
+      "cases": [
+        "F1",
+        "F2"
+      ]
+    },
+    {
+      "phase": "review",
+      "start_minute": 560,
+      "end_minute": 600,
+      "exit_gate": "complete comparable evidence and blind AV review",
+      "cases": []
+    }
+  ],
+  "cases": [
+    {
+      "id": "Q0",
+      "track": "quality",
+      "configuration": "historical #49353 eager BF16",
+      "notes": "Restore full SHA; quality control",
+      "repeats": 1,
+      "lane": "quality",
+      "state": "historical-control",
+      "source_base": "3400b40b343e390db91cf565868d7953ca34cf7d",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "exact"
+    },
+    {
+      "id": "Q1",
+      "track": "quality",
+      "configuration": "current exact",
+      "notes": "Compare captured activations and noise_pred",
+      "repeats": 1,
+      "lane": "quality",
+      "state": "planned",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "exact"
+    },
+    {
+      "id": "Q2",
+      "track": "quality",
+      "configuration": "current lossless",
+      "notes": "Only after Q0/Q1 are valid",
+      "repeats": 1,
+      "lane": "quality",
+      "state": "planned",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless"
+    },
+    {
+      "id": "S0",
+      "track": "sparse",
+      "configuration": "RFv3 forced dense BF16",
+      "notes": "Same backend and packed Laser path as the skipped steps in S1 and S2",
+      "repeats": 1,
+      "lane": "sparse",
+      "state": "planned",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 8,
+      "tp": 2,
+      "ulysses": 4,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "backend_options": {
+        "sparse_type": "rf_v3",
+        "precision": "bf16",
+        "sparsity": 0.6,
+        "block_size": 128,
+        "skip_first_steps": 4,
+        "skip_last_steps": 0
+      },
+      "env": {
+        "SPARSE_CONFIG": "{\"sparse_type\":\"rf_v3\",\"precision\":\"bf16\",\"sparsity\":0.6,\"block_size\":128,\"skip_first_steps\":4,\"skip_last_steps\":0}"
+      },
+      "sparse_steps": [],
+      "diagnostic_env": {
+        "SPARSE_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "S1",
+      "track": "sparse",
+      "configuration": "RFv3 BF16 3 sparse steps",
+      "notes": "Must prove MindIE operator call",
+      "repeats": 1,
+      "lane": "sparse",
+      "state": "planned",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 8,
+      "tp": 2,
+      "ulysses": 4,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "backend_options": {
+        "sparse_type": "rf_v3",
+        "precision": "bf16",
+        "sparsity": 0.6,
+        "block_size": 128,
+        "skip_first_steps": 1,
+        "skip_last_steps": 0
+      },
+      "env": {
+        "SPARSE_CONFIG": "{\"sparse_type\":\"rf_v3\",\"precision\":\"bf16\",\"sparsity\":0.6,\"block_size\":128,\"skip_first_steps\":1,\"skip_last_steps\":0}"
+      },
+      "sparse_steps": [
+        1,
+        2,
+        3
+      ],
+      "diagnostic_env": {
+        "SPARSE_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "S2",
+      "track": "sparse",
+      "configuration": "RFv3 BF16 2 sparse steps",
+      "notes": "Must prove MindIE operator call",
+      "repeats": 1,
+      "lane": "sparse",
+      "state": "planned",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 8,
+      "tp": 2,
+      "ulysses": 4,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "backend_options": {
+        "sparse_type": "rf_v3",
+        "precision": "bf16",
+        "sparsity": 0.6,
+        "block_size": 128,
+        "skip_first_steps": 1,
+        "skip_last_steps": 1
+      },
+      "env": {
+        "SPARSE_CONFIG": "{\"sparse_type\":\"rf_v3\",\"precision\":\"bf16\",\"sparsity\":0.6,\"block_size\":128,\"skip_first_steps\":1,\"skip_last_steps\":1}"
+      },
+      "sparse_steps": [
+        1,
+        2
+      ],
+      "diagnostic_env": {
+        "SPARSE_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "S3",
+      "track": "sparse",
+      "configuration": "RFv3 MIX",
+      "notes": "Only if installed operator supports A3",
+      "repeats": 1,
+      "lane": "sparse",
+      "state": "conditional",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 8,
+      "tp": 2,
+      "ulysses": 4,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "backend_options": {
+        "sparse_type": "rf_v3",
+        "precision": "mix",
+        "sparsity": 0.6,
+        "block_size": 128,
+        "skip_first_steps": 1,
+        "skip_last_steps": 0
+      },
+      "env": {
+        "SPARSE_CONFIG": "{\"sparse_type\":\"rf_v3\",\"precision\":\"mix\",\"sparsity\":0.6,\"block_size\":128,\"skip_first_steps\":1,\"skip_last_steps\":0}"
+      },
+      "sparse_steps": [
+        1,
+        2,
+        3
+      ],
+      "diagnostic_env": {
+        "SPARSE_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "S4",
+      "track": "sparse",
+      "configuration": "RFv3 MXFP4",
+      "notes": "Only if installed operator supports A3",
+      "repeats": 1,
+      "lane": "sparse",
+      "state": "conditional",
+      "source_base": "58859cd81a40909faa7fdf85aa1ac00dbbb32d3b",
+      "devices": 8,
+      "tp": 2,
+      "ulysses": 4,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "backend_options": {
+        "sparse_type": "rf_v3",
+        "precision": "mxfp4",
+        "sparsity": 0.6,
+        "block_size": 256,
+        "skip_first_steps": 1,
+        "skip_last_steps": 0
+      },
+      "env": {
+        "SPARSE_CONFIG": "{\"sparse_type\":\"rf_v3\",\"precision\":\"mxfp4\",\"sparsity\":0.6,\"block_size\":256,\"skip_first_steps\":1,\"skip_last_steps\":0}"
+      },
+      "sparse_steps": [
+        1,
+        2,
+        3
+      ],
+      "diagnostic_env": {
+        "SPARSE_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A0-o22",
+      "track": "chunk",
+      "configuration": "3 windows, local guide only",
+      "notes": "12 updates / 12 DiT forwards expected",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "planned",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A0",
+        "OVERLAP": 22
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 141,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A1-o22",
+      "track": "chunk",
+      "configuration": "3 windows + G0",
+      "notes": "12 updates / 12 DiT forwards expected",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "planned",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A1",
+        "OVERLAP": 22
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 141,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A2-o22",
+      "track": "chunk",
+      "configuration": "3 windows + G0/G1",
+      "notes": "12 updates / 12 DiT forwards expected",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "planned",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A2",
+        "OVERLAP": 22
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 141,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A3-o22",
+      "track": "chunk",
+      "configuration": "3 windows + G0/G1 + bridge",
+      "notes": "12 updates / 12 DiT forwards expected",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "planned",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A3",
+        "OVERLAP": 22
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 141,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A0-o39",
+      "track": "chunk",
+      "configuration": "3 windows, overlap 39",
+      "notes": "Only if overlap 22 indicates seam issue",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "conditional",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A0",
+        "OVERLAP": 39
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 158,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C3-A1-o39",
+      "track": "chunk",
+      "configuration": "3 windows + G0, overlap 39",
+      "notes": "Only if previous cases justify",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "conditional",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "MEMORY_VARIANT": "A1",
+        "OVERLAP": 39
+      },
+      "expected_updates": 12,
+      "expected_forwards": 12,
+      "window_frames": 158,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C2-A0-o22",
+      "track": "chunk",
+      "configuration": "2 windows",
+      "notes": "Optional",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "conditional",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 2,
+        "MEMORY_VARIANT": "A0",
+        "OVERLAP": 22
+      },
+      "expected_updates": 8,
+      "expected_forwards": 8,
+      "window_frames": 192,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C4-A0-o22",
+      "track": "chunk",
+      "configuration": "4 windows",
+      "notes": "Optional",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "conditional",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 4,
+        "MEMORY_VARIANT": "A0",
+        "OVERLAP": 22
+      },
+      "expected_updates": 16,
+      "expected_forwards": 16,
+      "window_frames": 107,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "C5-A0-o22",
+      "track": "chunk",
+      "configuration": "5 windows",
+      "notes": "Optional when memory or quality warrants it",
+      "repeats": 1,
+      "lane": "chunk",
+      "state": "conditional",
+      "source_base": "4ce684af12cfa2d99db222c67b9588f0f86ed180",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 5,
+        "MEMORY_VARIANT": "A0",
+        "OVERLAP": 22
+      },
+      "expected_updates": 20,
+      "expected_forwards": 20,
+      "window_frames": 90,
+      "diagnostic_env": {
+        "SGLANG_H3_CONTINUATION_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W0",
+      "track": "window",
+      "configuration": "W3 LLLL fixed",
+      "notes": "12 local forwards expected",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLLL",
+        "SEAM": "fixed",
+        "FUSION": "linear"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W1",
+      "track": "window",
+      "configuration": "GLLL",
+      "notes": "1 global + 9 local forwards expected",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "GLLL",
+        "SEAM": "fixed",
+        "FUSION": "linear"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 10,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W2",
+      "track": "window",
+      "configuration": "LLGL",
+      "notes": "1 global + 9 local forwards expected",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLGL",
+        "SEAM": "fixed",
+        "FUSION": "linear"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 10,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W3",
+      "track": "window",
+      "configuration": "HOS half-overlap shift",
+      "notes": "Reject invalid geometry",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLLL",
+        "SEAM": "half-overlap",
+        "FUSION": "linear"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W4",
+      "track": "window",
+      "configuration": "HWS half-window shift",
+      "notes": "Only if no empty exclusive windows",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLLL",
+        "SEAM": "half-window",
+        "FUSION": "linear"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W5",
+      "track": "window",
+      "configuration": "cosine fusion",
+      "notes": "Keep geometry fixed",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLLL",
+        "SEAM": "fixed",
+        "FUSION": "cosine"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W6",
+      "track": "window",
+      "configuration": "confidence fusion",
+      "notes": "Only fixed LLLL/W3/WP1 path unless expanded safely",
+      "repeats": 1,
+      "lane": "window",
+      "state": "planned",
+      "source_base": "dbbb35fc895a1a3d93a0efd24f600e5a0c3d625a",
+      "devices": 16,
+      "tp": 2,
+      "ulysses": 8,
+      "ring": 1,
+      "seed": 1101,
+      "quality": "lossless",
+      "env": {
+        "COUNT": 3,
+        "POLICY": "LLLL",
+        "SEAM": "fixed",
+        "FUSION": "confidence-fusion"
+      },
+      "expected_updates": 4,
+      "expected_forwards": 12,
+      "diagnostic_env": {
+        "WINDOW_RECEIPTS": "1"
+      }
+    },
+    {
+      "id": "W7",
+      "track": "window",
+      "configuration": "independent seams",
+      "notes": "Deferred until earlier mechanisms justify host synchronization",
+      "repeats": 1,
+      "state": "deferred-implementation"
+    },
+    {
+      "id": "F1",
+      "track": "final",
+      "configuration": "best chunking candidate",
+      "notes": "At least two prompts across finalists",
+      "repeats": 3,
+      "state": "select-finalist",
+      "seeds": [
+        1101,
+        1102,
+        1103
+      ],
+      "minimum_prompts": 2
+    },
+    {
+      "id": "F2",
+      "track": "final",
+      "configuration": "best windowing candidate",
+      "notes": "At least two prompts across finalists",
+      "repeats": 3,
+      "state": "select-finalist",
+      "seeds": [
+        1101,
+        1102,
+        1103
+      ],
+      "minimum_prompts": 2
+    }
+  ]
+}

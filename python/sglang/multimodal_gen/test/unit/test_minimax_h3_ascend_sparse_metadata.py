@@ -488,6 +488,94 @@ class TestMiniMaxH3AscendSparseMetadata(_MockedMindIETestCase):
 
 
 class TestAscendSparseScheduleMetadata(_MockedMindIETestCase):
+    def test_packed_laser_dense_step_preserves_bf16_range(self):
+        backend = importlib.import_module(
+            AscendSparseAttentionMetadataBuilder.__module__
+        )
+        impl = object.__new__(backend.AscendSparseAttentionImpl)
+        impl._dense_uses_laser = True
+        impl.packed_trailing_padding = True
+        impl._dense_config_key = (("precision", "bf16"),)
+        impl._dense_metadata = None
+        impl._dense_impl = Mock()
+        qkv = torch.full((1, 1, 1, 1), 70000, dtype=torch.bfloat16)
+        metadata = AscendSparseAttentionMetadataBuilder().build(
+            current_timestep=0,
+            num_steps=4,
+            skip_first_steps=4,
+            video_spans=[{"start": 0, "latent_shape": [1, 1, 1]}],
+        )
+        impl.forward(qkv, qkv, qkv, metadata)
+        impl._dense_impl.forward.assert_called_once_with(
+            qkv, qkv, qkv, None, preserve_bf16_range=True
+        )
+
+    def test_sparse_smoke_layout_matches_generated_rows_and_rejects_references(self):
+        stage_module = importlib.import_module(_STAGE_MODULE)
+        for keyframes in (False, True):
+            packed = _layout(keyframes=keyframes)
+            layout = MiniMaxH3DenoiseBranch(
+                packed=packed,
+                text_embeddings=torch.zeros(3, 8),
+                token_tags=packed["token_tags"],
+                device=torch.device("cpu"),
+            )
+            metadata = AscendSparseAttentionMetadataBuilder().build(
+                current_timestep=0,
+                num_steps=4,
+                video_spans=packed["video_spans"],
+            )
+            if keyframes:
+                with pytest.raises(ValueError, match="only generated video rows"):
+                    stage_module._ascend_sparse_smoke_layout(
+                        metadata, layout.static_kwargs
+                    )
+            else:
+                result = stage_module._ascend_sparse_smoke_layout(
+                    metadata, layout.static_kwargs
+                )
+                assert result["video_span"] == packed["video_spans"][0]
+                assert result["audio_rows"] == packed["audio_pos"].numel()
+                assert result["live_rows"] == int(packed["cu_seqlens"][1])
+
+    def test_native_call_receipts_follow_four_step_skip_schedule(self):
+        backend = importlib.import_module(
+            AscendSparseAttentionMetadataBuilder.__module__
+        )
+        impl = object.__new__(backend.AscendSparseAttentionImpl)
+        impl.causal = False
+        impl.inner_precise = 0
+        impl.softmax_scale = 1.0
+        qkv = torch.zeros(2, 8, 1, 4)
+        for skip_last, expected in ((0, [0, 2, 2, 2]), (1, [0, 2, 2, 0])):
+            with (
+                patch.object(
+                    backend, "sparse_attention", side_effect=lambda q, *_args, **_kw: q
+                ) as native,
+                patch.object(impl, "_dense_attention", return_value=qkv) as dense,
+            ):
+                for step, calls in enumerate(expected):
+                    metadata = AscendSparseAttentionMetadataBuilder().build(
+                        current_timestep=step,
+                        num_steps=4,
+                        skip_first_steps=1,
+                        skip_last_steps=skip_last,
+                        video_spans=[{"start": 0, "latent_shape": [1, 2, 4]}],
+                    )
+                    metadata.execution_counts = {
+                        "dense_executor": 0,
+                        "mindiesd.sparse_attention": 0,
+                    }
+                    torch.testing.assert_close(
+                        impl.forward(qkv, qkv, qkv, metadata), qkv
+                    )
+                    assert metadata.execution_counts == {
+                        "dense_executor": int(calls == 0),
+                        "mindiesd.sparse_attention": calls,
+                    }
+                assert native.call_count == sum(expected)
+                assert dense.call_count == expected.count(0)
+
     def test_generic_stage_forwards_full_config_and_normalizes_computed_layout(self):
         builder = Mock()
         stage = SimpleNamespace(
