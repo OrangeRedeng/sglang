@@ -320,6 +320,9 @@ def minimax_h3_packed_sequence_ref2va_blocks(
     - Internal ``latent_guide``: final AV condition block sharing the target
       origin without advancing the reference clock (vLLM-Omni PR #7838).
 
+    - Internal ``latent_anchor``: one clean video latent with an explicit
+      ``absolute_temporal_position``; no audio and no target-clock advance.
+
     Optional first/last keyframes are packed immediately after text, matching
     Comfy's hybrid Ref2VA + guide layout. Video-bearing blocks pack their audio
     rows immediately before their video rows; both share the same temporal
@@ -353,7 +356,7 @@ def minimax_h3_packed_sequence_ref2va_blocks(
             rows = rt * audio_channel
             item = {"kind": kind, "ref_audio_t": rt, "audio_rows": rows}
             ref_audio_rows += rows
-        elif kind in ("video", "video_audio", "latent_guide"):
+        elif kind in ("video", "video_audio", "latent_guide", "latent_anchor"):
             rt = _positive_int(raw, "ref_audio_t", path, allow_zero=True)
             vt = _positive_int(raw, "latent_t", path)
             vh = _positive_int(raw, "latent_h", path)
@@ -367,6 +370,20 @@ def minimax_h3_packed_sequence_ref2va_blocks(
                 raise ValueError(
                     "latent_guide must be last, match the target canvas and fit its AV lengths"
                 )
+            if kind == "latent_anchor":
+                origin = raw.get("absolute_temporal_position")
+                if (
+                    vt != 1
+                    or rt != 0
+                    or (vh, vw) != (latent_h, latent_w)
+                    or isinstance(origin, bool)
+                    or not isinstance(origin, (int, float))
+                    or not math.isfinite(origin)
+                    or origin < 0
+                ):
+                    raise ValueError(
+                        "latent_anchor requires one visual frame and a finite absolute position"
+                    )
             frame_rows = (vh // _PATCH_H) * (vw // _PATCH_W)
             audio_rows = rt * audio_channel
             video_rows = vt * frame_rows
@@ -380,6 +397,8 @@ def minimax_h3_packed_sequence_ref2va_blocks(
                 "audio_rows": audio_rows,
                 "video_rows": video_rows,
             }
+            if kind == "latent_anchor":
+                item["absolute_temporal_position"] = float(origin)
             ref_audio_rows += audio_rows
             ref_visual_rows += video_rows
         else:
@@ -510,9 +529,13 @@ def minimax_h3_packed_sequence_ref2va_blocks(
 
             rv_frame = torch.stack([rv_hh.reshape(-1), rv_ww.reshape(-1)], dim=-1)
             rv_g = g[visual_sl].view(vt, int(item["frame_rows"]), 3)
-            rv_g[:, :, 0] = _video_t_grid(vt, t_cursor)[:, None]
+            rv_g[:, :, 0] = (
+                float(item["absolute_temporal_position"])
+                if kind == "latent_anchor"
+                else _video_t_grid(vt, t_cursor)[:, None]
+            )
             rv_g[:, :, 1:] = rv_frame[None]
-            if kind != "latent_guide":
+            if kind not in ("latent_guide", "latent_anchor"):
                 t_cursor += max(float(ref_t), _video_t_span(vt))
 
     audio_t_grid = t_cursor + torch.arange(audio_t, dtype=torch.float64)
@@ -579,7 +602,7 @@ def minimax_h3_packed_sequence_ref2va_blocks(
             ],
         }
         for item in block_slices
-        if item["kind"] in ("video", "video_audio", "latent_guide")
+        if item["kind"] in ("video", "video_audio", "latent_guide", "latent_anchor")
     ]
     video_spans.append({"start": video_sl.start, "latent_shape": [latent_t, ph, pw]})
     cu = torch.tensor([0, used, seq_len], dtype=torch.int32)

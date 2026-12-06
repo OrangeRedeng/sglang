@@ -10,6 +10,8 @@ https://github.com/ttulttul/ComfyUI-Minimax-H3-Continuation
 
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
@@ -50,7 +52,9 @@ class ContinuationWindow:
     overlap: int
 
 
-def plan_continuation_windows(total: int, count: int) -> list[ContinuationWindow]:
+def plan_continuation_windows(
+    total: int, count: int, overlap: int | None = None
+) -> list[ContinuationWindow]:
     if total < 5 or (total - 5) % 17:
         raise ValueError("Latent chunking requires a 17n+5 video frame grid")
     units = (total - 5) // 17
@@ -61,17 +65,41 @@ def plan_continuation_windows(total: int, count: int) -> list[ContinuationWindow
 
     # Keep 22 frames of guide where possible. At the densest split, retain
     # the five-frame guide and use every aligned unit for new content.
-    overlap = 22 if units > count else 5
-    core_units, wider = divmod((total - overlap) // 17, count)
+    if overlap is None:
+        overlap = 22 if units > count else 5
+        core_units, wider = divmod((total - overlap) // 17, count)
+        cores = [core_units + (index < wider) for index in range(count)]
+    else:
+        if overlap not in (5, 22, 39, 56):
+            raise ValueError("Continuation overlap must be 5, 22, 39 or 56 frames")
+        active = (total - overlap) // 17
+        core_units = (active + count - 1) // count
+        tail = active - core_units * (count - 1)
+        min_window = 107 if overlap in (5, 56) else 90
+        if (
+            tail <= 0
+            or not min_window <= core_units * 17 + overlap <= 345
+            or (count > 2 and core_units * 17 <= overlap)
+        ):
+            raise ValueError("Explicit continuation overlap cannot fit this geometry")
+        cores = [core_units] * (count - 1) + [tail]
     windows = []
     start = 0
-    for index in range(count):
-        core = 17 * (core_units + (index < wider))
+    for index, core_units in enumerate(cores):
+        core = 17 * core_units
         windows.append(
             ContinuationWindow(start, start + core + overlap, overlap if index else 0)
         )
         start += core
     return windows
+
+
+@dataclass(frozen=True)
+class _Anchor:
+    role: str
+    source_chunk: int
+    latent_index: int
+    absolute_temporal_position: float
 
 
 def run_latent_continuation(stage, batch, server_args):
@@ -130,9 +158,21 @@ def run_latent_continuation(stage, batch, server_args):
         raise ValueError(
             "Latent continuation requires the verified four-update AV schedule"
         )
+    overlap = os.getenv("SGLANG_H3_CONTINUATION_OVERLAP_FRAMES")
     windows = plan_continuation_windows(
-        plan.shape["frame_count"], server_args.minimax_h3_chunk_count
+        plan.shape["frame_count"],
+        server_args.minimax_h3_chunk_count,
+        None if overlap is None else int(overlap),
     )
+    memory = os.getenv("SGLANG_H3_CONTINUATION_MEMORY", "A0")
+    if memory not in ("A0", "A1", "A2", "A3"):
+        raise ValueError("Continuation memory must be A0, A1, A2 or A3")
+    if memory != "A0":
+        first_core = minimax_h3_video_latent_t(windows[0].stop) - (
+            minimax_h3_video_latent_t(windows[1].overlap)
+        )
+        if first_core < 3:
+            raise ValueError("First chunk has too few committed anchor frames")
     if ctx.audio_t != _audio_t(
         windows[-1].stop
     ) or ctx.latent_t != minimax_h3_video_latent_t(windows[-1].stop):
@@ -148,6 +188,8 @@ def run_latent_continuation(stage, batch, server_args):
     committed_v = committed_a = 0
     emb = ctx.embeddings["positive"]
     receipts = []
+    anchors: list[_Anchor] = []
+    bridges: list[_Anchor] = []
     stage._maybe_enable_cache_dit_and_torch_compile(4, batch)
     transformer = stage._begin_dit_use(False, batch)
     try:
@@ -189,6 +231,15 @@ def run_latent_continuation(stage, batch, server_args):
                 audio_t=a1 - a0,
             )
             guide_v = guide_a = None
+            references = anchors.copy()
+            if memory == "A3" and index >= 2:
+                bridge = bridges[index - 2]
+                if bridge.latent_index < v0 and all(
+                    anchor.latent_index != bridge.latent_index for anchor in anchors
+                ):
+                    references.append(bridge)
+            if any(anchor.latent_index >= v0 for anchor in references):
+                raise ValueError("Persistent references must precede the local guide")
             if index == 0:
                 packed = minimax_h3_packed_sequence(
                     **geometry, include_keyframe_cond=False
@@ -196,16 +247,31 @@ def run_latent_continuation(stage, batch, server_args):
             else:
                 guide_v = clean_v[v0:committed_v].reshape(-1, 96)
                 guide_a = clean_a[:, a0:committed_a].reshape(-1, 32)
+                if references:
+                    guide_v = torch.cat(
+                        [clean_v[a.latent_index] for a in references] + [guide_v]
+                    )
                 packed = minimax_h3_packed_sequence_ref2va_blocks(
                     **geometry,
                     ref_blocks=[
+                        *[
+                            dict(
+                                kind="latent_anchor",
+                                latent_t=1,
+                                latent_h=ctx.latent_h,
+                                latent_w=ctx.latent_w,
+                                ref_audio_t=0,
+                                absolute_temporal_position=a.absolute_temporal_position,
+                            )
+                            for a in references
+                        ],
                         dict(
                             kind="latent_guide",
                             latent_t=overlap_v,
                             latent_h=ctx.latent_h,
                             latent_w=ctx.latent_w,
                             ref_audio_t=overlap_a,
-                        )
+                        ),
                     ],
                     temporal_offset=window.start * (40.0 / 24.0),
                 )
@@ -269,6 +335,21 @@ def run_latent_continuation(stage, batch, server_args):
             target_a = audio[positive.audio_target_slice].reshape(2, a1 - a0, 32)
             clean_v[committed_v : v0 + vt].copy_(target_v[overlap_v:])
             clean_a[:, committed_a:a1].copy_(target_a[:, overlap_a:])
+            if memory != "A0" and (index == 0 or memory == "A3"):
+                target_rows = packed["img_pos"][positive.video_target_slice]
+                times = packed["img_position_ids"][target_rows[::frame_rows], 0]
+
+                def source(local_index: int, role: str) -> _Anchor:
+                    return _Anchor(
+                        role, index, v0 + local_index, float(times[local_index])
+                    )
+
+                if index == 0:
+                    anchors = [source(1, "G0")]
+                    if memory in ("A2", "A3"):
+                        anchors.append(source(max(2, first_core // 2), "G1"))
+                if memory == "A3":
+                    bridges.append(source(overlap_v + (vt - overlap_v) // 2, "bridge"))
             committed_v, committed_a = v0 + vt, a1
             receipt = dict(
                 chunk=index,
@@ -281,6 +362,17 @@ def run_latent_continuation(stage, batch, server_args):
                 committed_audio_t=committed_a,
                 scheduler_updates=updates,
                 dit_evaluations=evaluations,
+                memory_variant=memory,
+                persistent_references=[
+                    dict(
+                        role=a.role,
+                        source_chunk=a.source_chunk,
+                        latent_index=a.latent_index,
+                        absolute_temporal_position=a.absolute_temporal_position,
+                    )
+                    for a in references
+                ],
+                persistent_reference_tokens=len(references) * frame_rows,
             )
             receipts.append(receipt)
             # Release this packed workspace before allocating the next one.
@@ -298,6 +390,19 @@ def run_latent_continuation(stage, batch, server_args):
             audio_channel=2,
         )
         batch.extra["minimax_h3_continuation_receipt"] = receipts
+        if os.getenv("SGLANG_H3_CONTINUATION_RECEIPTS") == "1":
+            logger.info(
+                "H3_CONTINUATION_RECEIPT %s",
+                json.dumps(
+                    dict(
+                        request_id=batch.request_id,
+                        rank=get_world_rank(),
+                        chunks=receipts,
+                    )
+                ),
+                main_process_only=False,
+                local_main_process_only=False,
+            )
         logger.info(
             "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
             batch.request_id,
