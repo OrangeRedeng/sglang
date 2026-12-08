@@ -61,7 +61,7 @@ def dsa_token_shard_enabled() -> bool:
 def attach_narrow_a2a_weights(attention) -> None:
     """Replicate the two absorbed MLA projections in global head order."""
     attention.w_kc_full = attention.w_vc_full = None
-    if not dsa_token_shard_enabled() or not attention.use_dsa:
+    if not dsa_token_shard_enabled() or not getattr(attention, "use_dsa", False):
         return
     if any(
         w is None or w.dtype != torch.bfloat16 for w in (attention.w_kc, attention.w_vc)

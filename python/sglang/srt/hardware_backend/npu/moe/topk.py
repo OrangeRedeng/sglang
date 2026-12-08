@@ -232,10 +232,11 @@ def _finalize_topk_npu(
         recording = recorder.needs_selection_ids()
         recorder_ids = routed_ids
         if isinstance(num_token_non_padded, int):
-            topk_weights[num_token_non_padded:].zero_()
-            if recording:
-                recorder_ids = routed_ids.clone()
-                recorder_ids[num_token_non_padded:].fill_(-1)
+            if num_token_non_padded < topk_weights.shape[0]:
+                topk_weights[num_token_non_padded:].zero_()
+                if recording:
+                    recorder_ids = routed_ids.clone()
+                    recorder_ids[num_token_non_padded:].fill_(-1)
         elif num_token_non_padded is not None:
             mask = _padded_row_mask(topk_weights, num_token_non_padded)[:, None]
             topk_weights.masked_fill_(mask, 0)
