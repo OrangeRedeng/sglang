@@ -136,6 +136,53 @@ class TestA3MegaMoE(CustomTestCase):
         with self.assertRaisesRegex(ValueError, "per-channel scales"):
             self.prepare(layer)
 
+    def test_rank_local_plan_requires_matching_ep_ownership_and_padding(self):
+        from sglang.srt.layers.attention.dsa.dsa_token_shard_layout import (
+            plan_dsa_token_shard,
+        )
+        from sglang.srt.layers.moe.utils import MoeA2ABackend
+        from sglang.srt.model_executor.forward_mode import ForwardMode
+
+        plan = plan_dsa_token_shard([26], [256 + 26], tp_size=16, tp_rank=14)
+        attn_group = SimpleNamespace(ranks=list(range(16)))
+        parallel = SimpleNamespace(
+            attn_dp_size=1,
+            attn_cp_size=1,
+            moe_tp_size=1,
+            attn_tp_size=16,
+            dcp_enabled=True,
+            dcp_size=16,
+            moe_ep_size=16,
+            attn_tp_group=attn_group,
+            moe_ep_group=attn_group,
+        )
+        batch = SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
+            input_ids=torch.zeros(32, dtype=torch.int64),
+        )
+        with (
+            patch.object(fuseep, "get_parallel", return_value=parallel),
+            patch.object(
+                fuseep,
+                "get_exec",
+                return_value=SimpleNamespace(moe=SimpleNamespace(fuseep_mode=3)),
+            ),
+            patch(
+                "sglang.srt.layers.moe.utils.get_moe_a2a_backend",
+                return_value=MoeA2ABackend.ASCEND_FUSEEP,
+            ),
+            patch(
+                "sglang.srt.layers.attention.dsa.dsa_token_shard.get_dsa_token_shard_plan",
+                return_value=plan,
+            ),
+        ):
+            self.assertIs(fuseep.a3_megamoe_local_plan(batch), plan)
+            batch.input_ids = batch.input_ids[:26]
+            self.assertIsNone(fuseep.a3_megamoe_local_plan(batch))
+            batch.input_ids = torch.zeros(32, dtype=torch.int64)
+            parallel.moe_ep_group = SimpleNamespace(ranks=attn_group.ranks[::-1])
+            self.assertIsNone(fuseep.a3_megamoe_local_plan(batch))
+
     def test_capacity_and_dtype_rejected_before_buffer_allocation(self):
         layer = SimpleNamespace(moe_ep_size=2, moe_tp_size=1)
         for rows, dtype, message in (
