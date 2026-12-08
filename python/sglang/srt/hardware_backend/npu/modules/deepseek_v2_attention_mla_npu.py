@@ -444,6 +444,17 @@ def forward_dsa_prepare_npu(
         metadata = forward_batch.attn_dcp_metadata
         if isinstance(metadata.extend_gather_plan, DcpPackedReadPlan):
             _dcp_gather_prefetcher_get().prime(m, metadata, metadata.extend_gather_plan)
+    if (
+        runtime_context.get_forward().npu_a3_local_projection
+        and envs.SGLANG_NPU_A3_MEGAMOE_PREFETCH_O.get()
+        and not _hccl_wait_blocks_host()
+        and getattr(m, "_a3_resident_o", None) is None
+        and not envs.SGLANG_NPU_A3_MEGAMOE_O_REDUCE_SCATTER.get()
+    ):
+        weight = a3_local_output_weight(m)
+        if weight is not None:
+            _prefetch_a3_o(weight)
+
     mla_preprocess_used = (
         is_mla_preprocess_enabled()
         and not forward_batch.forward_mode.is_extend_or_draft_extend_or_mixed()
@@ -752,6 +763,12 @@ def _dcp_extend_all_gather(parallel, piece, pairs) -> None:
         )
 
 
+def _hccl_wait_blocks_host() -> bool:
+    # Match ProcessGroupHCCL variable precedence.
+    value = os.getenv("TORCH_HCCL_BLOCKING_WAIT", os.getenv("HCCL_BLOCKING_WAIT", "0"))
+    return value.lower() in ("1", "true", "t", "yes", "y")
+
+
 class _DcpGatherPrefetcher:
     """Gather packed prefixes on a side stream into two layer-parity slots."""
 
@@ -760,12 +777,7 @@ class _DcpGatherPrefetcher:
         # HCCL's default wait enqueues a dependency on the current NPU stream.
         # With blocking wait enabled, prefetch would stall the host before it
         # can enqueue the layer's compute. Gather on demand in that mode.
-        # Match ProcessGroupHCCL's getCvarBool aliases and variable precedence.
-        blocking_wait = os.getenv("TORCH_HCCL_BLOCKING_WAIT")
-        if blocking_wait is None:
-            blocking_wait = os.getenv("HCCL_BLOCKING_WAIT", "0")
-        blocking_wait_enabled = blocking_wait.lower() in ("1", "true", "t", "yes", "y")
-        self.prefetch = not (blocking_wait_enabled or is_tbo_enabled())
+        self.prefetch = not (_hccl_wait_blocks_host() or is_tbo_enabled())
 
     def _gather_prefix(self, m, metadata, plan, layer_id):
         slot = layer_id % 2
@@ -983,6 +995,69 @@ def a3_local_output_weight(m):
     return weight
 
 
+def _a3_alloc_o(weight, group):
+    shard = weight.t().contiguous()
+    full = weight.new_empty((shard.shape[0] * group.world_size, shard.shape[1]))
+    return full, shard
+
+
+def prepare_a3_resident_o(model, layers: int) -> None:
+    """Replicate the first eligible sparse O projections before pool sizing."""
+    if layers < 0:
+        raise ValueError("A3 resident O layer count must be nonnegative")
+    parallel = get_parallel()
+    if (
+        not layers
+        or parallel.attn_tp_size <= 1
+        or parallel.attn_tp_size != parallel.moe_ep_size
+        or parallel.attn_tp_size != parallel.dcp_size
+        or parallel.moe_tp_size != 1
+        or not envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+        or not envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+        or runtime_context.get_exec().moe.fuseep_mode != 3
+    ):
+        return
+    group = parallel.attn_tp_group
+    for decoder in model.layers:
+        if not getattr(decoder, "is_layer_sparse", False):
+            continue
+        attention = decoder.self_attn
+        weight = a3_local_output_weight(attention)
+        if weight is None:
+            continue
+        full, shard = _a3_alloc_o(weight, group)
+        group.all_gather_into_tensor(full, shard)
+        attention._a3_resident_o = full
+        attention.o_proj._derived_weight_cache_error = "Online weight updates require restarting with resident A3 O projections disabled"
+        layers -= 1
+        if not layers:
+            break
+
+
+def _prefetch_a3_o(weight):
+    compute = torch.npu.current_stream()
+    stream = runtime_context.get_stream("a3_o_projection")
+    stream.wait_stream(compute)
+    group = get_parallel().attn_tp_group
+    with torch.npu.stream(stream):
+        full, shard = _a3_alloc_o(weight, group)
+        work = dcp_all_gather_async(group, full, shard)
+        if work is not None:
+            work.wait()
+        ready = stream.record_event()
+    runtime_context.get_forward().set("npu_a3_prefetched_o", (full, shard, ready))
+    print_info_once("A3 MegaMoE: prefetching the O weight before QKV")
+
+
+def _a3_reduce_scatter_op():
+    op = getattr(torch.ops.npu, "npu_mm_reduce_scatter_base", None)
+    if op is None or not any(
+        arg.name == "comm_mode" for arg in op.default._schema.arguments
+    ):
+        return None
+    return op
+
+
 def _project_local_dsa_rows(m, attn_output, plan):
     weight = a3_local_output_weight(m)
     if weight is None or attn_output.dtype != torch.bfloat16:
@@ -1001,12 +1076,19 @@ def _project_local_dsa_rows(m, attn_output, plan):
         group.all_gather_into_tensor(v_weight, m.w_vc.contiguous())
     values = batch_matmul_transpose(attn_output, v_weight, impl="torch_npu")
 
-    # O is row parallel. Assemble input columns in the same order as V's heads.
-    o_shard = weight.t().contiguous()
-    o_weight = weight.new_empty((heads * m.v_head_dim, m.o_proj.output_size))
-    group.all_gather_into_tensor(o_weight, o_shard)
+    # O is row parallel. Its input columns are ordered like V's heads.
+    o_weight = getattr(m, "_a3_resident_o", None)
+    prefetched = runtime_context.get_forward().npu_a3_prefetched_o
+    if o_weight is None and prefetched is not None:
+        o_weight, _, ready = prefetched
+        compute = torch.npu.current_stream()
+        compute.wait_event(ready)
+        o_weight.record_stream(compute)
+    if o_weight is None:
+        o_weight, shard = _a3_alloc_o(weight, group)
+        group.all_gather_into_tensor(o_weight, shard)
     output = values.reshape(plan.rows, -1) @ o_weight
-    print_info_once("A3 MegaMoE: streaming V/O weights for rank-local attention output")
+    print_info_once("A3 MegaMoE: projecting with full V/O weights on rank-local rows")
     return RankLocalDsaOutput(output)
 
 
@@ -1050,6 +1132,19 @@ def forward_dsa_core_npu(
     # Under DCP, set only for an extend that gathers the KV: the plan refuses
     # the query gather, so a forward never takes both paths.
     dsa_token_shard_plan = get_dsa_token_shard_plan(forward_batch)
+    native_rs = None
+    local_projection = (
+        gate is None and runtime_context.get_forward().npu_a3_local_projection
+    )
+    if (
+        local_projection
+        and envs.SGLANG_NPU_A3_MEGAMOE_O_REDUCE_SCATTER.get()
+        and dsa_token_shard_plan is not None
+        and forward_batch.input_ids.shape[0] == dsa_token_shard_plan.num_tokens_pad
+        and get_parallel().attn_tp_size in (2, 4, 8, 16, 32)
+        and a3_local_output_weight(m) is not None
+    ):
+        native_rs = _a3_reduce_scatter_op()
     narrow = isinstance(q_nope_out, NarrowDsaQuery)
     if narrow and dsa_token_shard_plan is None:
         raise RuntimeError("NPU DSA narrow query lost its token plan")
@@ -1124,7 +1219,7 @@ def forward_dsa_core_npu(
             k_rope=k_pe.contiguous(),
             topk_indices=attn_topk_indices,
         )
-        if gate is None and runtime_context.get_forward().npu_a3_local_projection:
+        if local_projection and native_rs is None:
             local_output = _project_local_dsa_rows(m, attn_output, dsa_token_shard_plan)
             if local_output is not None:
                 if dcp_gathers_kv:
@@ -1157,6 +1252,19 @@ def forward_dsa_core_npu(
 
     if gate is not None:
         attn_bmm_output = m._apply_gated(attn_bmm_output, gate)
+    if native_rs is not None:
+        group = get_parallel().attn_tp_group
+        backend = group.device_group._get_backend(attn_bmm_output.device)
+        hcom = backend.get_hccl_comm_name(group.rank)
+        output = native_rs(
+            attn_bmm_output.contiguous(),
+            m.o_proj.weight.t().contiguous(),
+            hcom,
+            group.world_size,
+            comm_mode="aiv",
+        )
+        print_info_once("A3 MegaMoE: using fused O matmul and reduce-scatter")
+        return RankLocalDsaOutput(output), topk_indices if m.next_skip_topk else None
     output, _ = m.o_proj(attn_bmm_output)
     if not m.next_skip_topk:
         return output, None

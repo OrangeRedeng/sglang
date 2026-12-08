@@ -745,6 +745,7 @@ class ForwardFlags:
         # Physical token rows in TP rank order for the current Ascend MoE call.
         "ascend_allgather_row_sizes": None,
         "npu_a3_local_projection": False,
+        "npu_a3_prefetched_o": None,
         "npu_a3_residual_carried": False,
         "npu_a3_local_attention_input": False,
         # The batch of the current model forward, published by ModelRunner so

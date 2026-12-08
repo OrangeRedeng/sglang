@@ -3147,7 +3147,9 @@ class DeepseekV2DecoderLayer(nn.Module):
             local_plan = self._a3_local_projection_plan(forward_batch)
         projection_scope = (
             get_forward().scoped(
-                npu_a3_local_projection=True, npu_a3_local_attention_input=local_input
+                npu_a3_local_projection=True,
+                npu_a3_local_attention_input=local_input,
+                npu_a3_prefetched_o=None,
             )
             if local_plan is not None
             else nullcontext()
