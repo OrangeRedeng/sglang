@@ -3,7 +3,7 @@
 import logging
 
 from sglang.srt.environ import envs
-from sglang.srt.runtime_context import get_exec, get_parallel
+from sglang.srt.runtime_context import get_parallel
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +15,7 @@ def runtime_gather_reserve_bytes(
     context_tokens=0,
     kv_element_size=2,
     page_size=128,
+    a3_megamoe=False,
 ):
     """Device bytes the DCP extend gather needs beyond the KV pool, so the
     pool sizing leaves them free. The caller gates on DCP enabled.
@@ -23,9 +24,9 @@ def runtime_gather_reserve_bytes(
     prefix_row_bytes = 0
     projection_bytes = 0
     stream_projection = (
-        envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+        a3_megamoe
+        and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
         and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
-        and get_exec().moe.fuseep_mode == 3
     )
     for layer in model.modules():
         # Prepared projection rings are already resident in the free-memory sample.
@@ -73,7 +74,7 @@ def runtime_gather_reserve_bytes(
     # Native EP kernels also need non-Torch memory.
     ep_size = parallel.moe_ep_size
     native_headroom = (1 << 30) if ep_size > 1 else 0
-    if native_headroom and get_exec().moe.fuseep_mode == 3:
+    if native_headroom and a3_megamoe:
         from deep_ep import Buffer
 
         geometries = {
