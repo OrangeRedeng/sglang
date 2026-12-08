@@ -636,10 +636,8 @@ class DSANPUIndexerMixin:
                         device=k.device,
                     )
                 else:
-                    actual_seq_lengths_q = torch.tensor(
-                        [1 + i * 1 for i in range(bs)],
-                        dtype=torch.int32,
-                        device=k.device,
+                    actual_seq_lengths_q = attn_backend.sparse_decode_query_lens(
+                        bs, k.device
                     )
             else:
                 actual_seq_lengths_q = (
@@ -760,6 +758,10 @@ class DSANPUIndexerMixin:
                 metadata.sparse_kv_lim_plan = plan
                 return plan.source_ids
 
+            if envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get():
+                actual_seq_lengths_kv = attn_backend.sparse_int32_kv_lens(
+                    actual_seq_lengths_kv, k.device
+                )
             if use_quant_indexer:
                 query, query_scale = _quantize_npu_indexer_activation(
                     query,

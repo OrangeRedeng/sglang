@@ -183,6 +183,9 @@ class ForwardMetadata:
     # prefix cache
     prefix_lens: Optional[torch.Tensor] = None
     # None means the local prefix pages are full and need no token compaction.
+    sparse_kv_lens_device: Optional[torch.Tensor] = None
+    sparse_decode_query_lens: Optional[torch.Tensor] = None
+
     prefix_token_indices: Optional[torch.Tensor] = None
     flatten_prefix_block_tables: Optional[torch.Tensor] = None
 
@@ -2257,6 +2260,35 @@ class AscendAttnBackend(AttentionBackend):
         )
         return attn_out.view(-1, layer.tp_q_head_num * layer.v_head_dim)
 
+    def sparse_int32_kv_lens(self, lengths, device):
+        metadata = self.forward_metadata
+        # A CP/DCP-specific tensor or a graph buffer can have a different
+        # layout or be mutated in place; only cache the eager CPU source.
+        if not (
+            envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+            and lengths is metadata.seq_lens_cpu_int
+            and lengths is not None
+        ):
+            return lengths.to(device=device, dtype=torch.int32)
+        cached = metadata.sparse_kv_lens_device
+        if cached is None or cached.device != device:
+            cached = lengths.to(device=device, dtype=torch.int32)
+            metadata.sparse_kv_lens_device = cached
+        return cached
+
+    def sparse_decode_query_lens(self, num_rows, device):
+        metadata = self.forward_metadata
+        if not (
+            envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+            and metadata.seq_lens_cpu_int is not None
+        ):
+            return torch.arange(1, num_rows + 1, dtype=torch.int32, device=device)
+        cached = metadata.sparse_decode_query_lens
+        if cached is None or cached.device != device or cached.numel() != num_rows:
+            cached = torch.arange(1, num_rows + 1, dtype=torch.int32, device=device)
+            metadata.sparse_decode_query_lens = cached
+        return cached
+
     def forward_sparse(
         self,
         q: torch.Tensor,
@@ -2354,8 +2386,8 @@ class AscendAttnBackend(AttentionBackend):
                         .to(torch.int32)
                     )
                 else:
-                    actual_seq_qlen = (
-                        torch.arange(1, q.shape[0] + 1).to(q.device).to(torch.int32)
+                    actual_seq_qlen = self.sparse_decode_query_lens(
+                        q.shape[0], q.device
                     )
             else:
                 actual_seq_qlen = self.forward_metadata.actual_seq_lengths_q
@@ -2436,6 +2468,10 @@ class AscendAttnBackend(AttentionBackend):
                     fp8_attention=self.dcp_fp8_sparse_attention,
                 )
             # The pool decides the layout: k_nope is then the packed record.
+            if envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get():
+                actual_seq_lengths_kv = self.sparse_int32_kv_lens(
+                    actual_seq_lengths_kv, q_nope.device
+                )
             if self.token_to_kv_pool.dsa_kv_cache_store_fp8:
                 attn_out = self._forward_fp8_sparse(
                     q_nope,
