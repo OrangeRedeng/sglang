@@ -261,7 +261,8 @@ class TestPackedGatherCompletion(unittest.TestCase):
         rope = send + 1000
         out = send.new_zeros((plan.rows, 1))
         rope_out = torch.zeros_like(out)
-        dcp_issue_gather_chunks(group, out, send, plan, paired=(rope_out, rope))
+        with patch("torch.distributed.all_gather_into_tensor", _delayed_async(group)):
+            dcp_issue_gather_chunks(group, out, send, plan, paired=(rope_out, rope))
         self.assertEqual(group.waited, 2 * plan.chunks)
         torch.testing.assert_close(
             rope_out[: plan.gathered_rows] - out[: plan.gathered_rows],

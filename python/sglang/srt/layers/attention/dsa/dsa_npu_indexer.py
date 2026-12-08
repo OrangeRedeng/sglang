@@ -843,9 +843,7 @@ class DSANPUIndexerMixin:
             if local_plan is not None:
                 forward_batch.npu_indexer_topk_is_local = True
                 if topk_indices.shape[0] != local_plan.rows:
-                    topk_indices = self._pad_a3_local_topk(
-                        topk_indices, local_plan.rows
-                    )
+                    topk_indices = self._pad_a3_local_topk(topk_indices, local_plan)
             elif shard is not None:
                 topk_indices = shard.resolve(
                     topk_indices, num_query_tokens, forward_batch
