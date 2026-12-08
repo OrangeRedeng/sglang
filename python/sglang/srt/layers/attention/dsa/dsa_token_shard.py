@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from sglang.srt.environ import envs
 from sglang.srt.hardware_backend.npu.dcp_extend_gather import (
     NPUDecodeContextParallelMetadata,
 )
@@ -176,6 +177,33 @@ def _build_dsa_token_shard_plan(forward_batch) -> Optional[DsaTokenShardPlan]:
         f"{parallel.attn_tp_size} ranks at extend"
     )
     return plan
+
+
+def npu_dsa_extend_query_lens(forward_batch: "ForwardBatch") -> torch.Tensor:
+    """Full-row TND query ends for a plain eager extend."""
+    lengths = forward_batch.extend_seq_lens
+    if (
+        not envs.SGLANG_NPU_DSA_CACHE_EXTEND_QUERY_LENS.get()
+        or forward_batch.forward_mode is not ForwardMode.EXTEND
+        or is_in_prefill_graph_scope()
+    ):
+        return lengths.cumsum(dim=0)
+
+    cached = getattr(forward_batch, "npu_dsa_extend_query_lens_cache", None)
+    if cached is not None and cached[0] is lengths:
+        return cached[1]
+
+    # Scheduler padding rebinds both the host list and the device tensor.
+    lengths_cpu = forward_batch.extend_seq_lens_cpu
+    if lengths_cpu is not None and len(lengths_cpu) == lengths.numel():
+        ends = torch.tensor(
+            cumulative(lengths_cpu), dtype=torch.int32, device=lengths.device
+        )
+    else:
+        ends = lengths.cumsum(dim=0, dtype=torch.int32)
+    forward_batch.npu_dsa_extend_query_lens_cache = (lengths, ends)
+    print_info_once("NPU DSA: caching full-row extend query lengths per forward")
+    return ends
 
 
 def dsa_token_shard_cumulative_query_lens(
