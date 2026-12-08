@@ -178,6 +178,7 @@ from sglang.srt.model_executor.cuda_graph_config import (
     Phase,
     check_cuda_graph_backend,
 )
+from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_executor.runner import get_is_capture_mode
@@ -462,6 +463,25 @@ class DeepseekV2MLP(nn.Module):
             )
             return down_output
 
+        if (
+            _is_npu
+            and self.is_replicated
+            and self.swiglu_limit is None
+            and envs.SGLANG_NPU_A3_MEGAMOE_SHARED_SWIGLU_QUANT.get()
+            and get_forward().npu_a3_shared_expert
+        ):
+            from sglang.srt.hardware_backend.npu.a3_fusions import (
+                dynamic_int8_linear,
+                shared_a3_swiglu_quant,
+            )
+
+            if dynamic_int8_linear(self.down_proj):
+                operand = shared_a3_swiglu_quant(gate_up)
+                if operand is not None:
+                    print_info_once(
+                        "A3 MegaMoE: fusing shared SwiGLU and INT8 quantization"
+                    )
+                    return self.down_proj(operand)[0]
         if self.use_fused_clamp_act_mul and not self._fused_clamp_fp8_checked:
             _hip_act.resolve_fused_clamp_route(self, gate_up.shape[-1] // 2)
 
@@ -1689,6 +1709,7 @@ class DeepseekV2MoE(nn.Module):
         input_ids_global: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         shared_output = None
+        a3_shared_event = None
         sbo_enabled_flag = self._fuse_shared_experts_inside_sbo and not self.is_nextn
         sbo_overlap_dispatch_flag = (
             sbo_enabled_flag and SboFlags.enable_dispatch_shared_one_stream_overlap()
@@ -1698,12 +1719,56 @@ class DeepseekV2MoE(nn.Module):
         )
 
         if hidden_states.shape[0] > 0:
+            a3_shared = (
+                _is_npu
+                and (
+                    envs.SGLANG_NPU_A3_MEGAMOE_OVERLAP_SHARED.get()
+                    or envs.SGLANG_NPU_A3_MEGAMOE_SHARED_SWIGLU_QUANT.get()
+                )
+                and self._shared_expert_tp1
+                and get_exec().moe.fuseep_mode == 3
+                and not sbo_enabled_flag
+                and not self.num_fused_shared_experts
+                and not get_lora().enable_lora
+                and forward_batch is not None
+                and forward_batch.forward_mode is ForwardMode.EXTEND
+                and not get_is_capture_mode()
+                and not is_in_tc_piecewise_cuda_graph()
+                and not is_in_breakable_cuda_graph()
+            )
+            if (
+                a3_shared
+                and envs.SGLANG_NPU_A3_MEGAMOE_OVERLAP_SHARED.get()
+                and self.alt_stream is None
+            ):
+                from sglang.srt.runtime_context import get_stream
+
+                compute = torch.npu.current_stream()
+                shared_stream = get_stream("a3_megamoe_shared")
+                shared_stream.wait_stream(compute)
+                with (
+                    torch.npu.stream(shared_stream),
+                    get_forward().scoped(npu_a3_shared_expert=True),
+                ):
+                    hidden_states.record_stream(shared_stream)
+                    shared_output = self._forward_shared_experts(hidden_states)
+                    a3_shared_event = shared_stream.record_event()
+                print_info_once("A3 MegaMoE: overlapping the replicated shared expert")
             # router_logits: (num_tokens, n_experts)
             router_logits = self.gate(hidden_states, forward_batch=forward_batch)
-            if not sbo_enabled_flag and self.num_fused_shared_experts == 0:
+            if (
+                a3_shared_event is None
+                and not sbo_enabled_flag
+                and self.num_fused_shared_experts == 0
+            ):
                 if self.alt_stream is not None:
                     self.alt_stream.wait_stream(torch.cuda.current_stream())
-                    with torch.cuda.stream(self.alt_stream):
+                    scope = (
+                        get_forward().scoped(npu_a3_shared_expert=True)
+                        if a3_shared
+                        else nullcontext()
+                    )
+                    with torch.cuda.stream(self.alt_stream), scope:
                         shared_output = self._forward_shared_experts(hidden_states)
                         shared_output.record_stream(self.alt_stream)
                         shared_event = self.alt_stream.record_event()
@@ -1715,7 +1780,13 @@ class DeepseekV2MoE(nn.Module):
                         # allocator recycles shared_output across the break.
                         torch.cuda.current_stream().wait_event(shared_event)
                 else:
-                    shared_output = self._forward_shared_experts(hidden_states)
+                    scope = (
+                        get_forward().scoped(npu_a3_shared_expert=True)
+                        if a3_shared
+                        else nullcontext()
+                    )
+                    with scope:
+                        shared_output = self._forward_shared_experts(hidden_states)
             topk_kwargs = (
                 {"input_ids": input_ids_global}
                 if getattr(self, "is_hash", False)
@@ -1917,6 +1988,10 @@ class DeepseekV2MoE(nn.Module):
             and not is_in_breakable_cuda_graph()
         ):
             torch.cuda.current_stream().wait_event(shared_event)
+
+        if a3_shared_event is not None:
+            compute.wait_event(a3_shared_event)
+            shared_output.record_stream(compute)
 
         return _scale_routed_and_add_shared(
             final_hidden_states,
@@ -3070,6 +3145,42 @@ class DeepseekV2DecoderLayer(nn.Module):
             and layer_id % config.moe_layer_freq == 0
         )
 
+    def _prepare_a3_dense_norm_quant(self, hidden_states, forward_batch):
+        if (
+            self.config.model_type != "glm_moe_dsa"
+            or self.is_layer_sparse
+            or self.mlp.is_replicated
+            or get_lora().enable_lora
+            or self.ffn_boundary.fusions is not None
+            or self.ffn_boundary.plan.variant_for(forward_batch)
+            is not BatchVariant.ORDINARY
+        ):
+            return None
+
+        from sglang.srt.hardware_backend.npu.a3_fusions import (
+            a3_dense_norm_quant_op,
+            dynamic_int8_linear,
+            fused_a3_dense_norm_quant,
+        )
+        from sglang.srt.hardware_backend.npu.moe.fuseep import a3_megamoe_local_plan
+
+        if not dynamic_int8_linear(self.mlp.gate_up_proj):
+            return None
+        op = a3_dense_norm_quant_op()
+        if op is None or a3_megamoe_local_plan(forward_batch) is None:
+            return None
+        stream = residual_batch.stream_of(forward_batch)
+        residual = stream.residual
+        if residual is None or residual.dtype != torch.bfloat16:
+            return None
+        output, residual = stream.export(hidden_states)
+        operand, residual = fused_a3_dense_norm_quant(
+            op, output, residual, self.post_attention_layernorm
+        )
+        stream.write(residual)
+        print_info_once("A3 MegaMoE: fusing dense residual norm and INT8 quantization")
+        return operand
+
     def _supports_a3_local_projection(self, forward_batch):
         if (
             self.config.model_type != "glm_moe_dsa"
@@ -3204,7 +3315,16 @@ class DeepseekV2DecoderLayer(nn.Module):
             get_forward().set("moe_input_attn_tp_sliced", True)
         else:
             hidden_states = self.attn_boundary.finish(hidden_states, forward_batch)
-            hidden_states = self.ffn_boundary.prepare(hidden_states, forward_batch)
+            operand = (
+                self._prepare_a3_dense_norm_quant(hidden_states, forward_batch)
+                if _is_npu and envs.SGLANG_NPU_A3_MEGAMOE_DENSE_NORM_QUANT.get()
+                else None
+            )
+            hidden_states = (
+                self.ffn_boundary.prepare(hidden_states, forward_batch)
+                if operand is None
+                else operand
+            )
 
         if isinstance(self.mlp, DeepseekV2MLP):
             gemm_output_zero_allocator = None
