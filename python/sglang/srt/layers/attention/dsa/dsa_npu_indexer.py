@@ -7,6 +7,9 @@ import torch
 
 from sglang.srt.environ import envs
 from sglang.srt.layers.attention.dsa.dsa_token_shard import (
+    dsa_token_shard_cumulative_query_lens,
+    dsa_token_shard_key_lens,
+    gather_dsa_shard_rows,
     get_dsa_token_shard_plan,
     npu_dsa_extend_query_lens,
 )
@@ -26,7 +29,7 @@ from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.model_executor.runner_utils.prefill_graph import (
     is_in_prefill_graph_scope,
 )
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import get_forward, get_parallel
 from sglang.srt.utils import is_npu, print_info_once
 
 if is_npu():
@@ -361,6 +364,8 @@ class DSANPUIndexerMixin:
             and getattr(backend, "use_fused_sparse_kv", False)
         )
 
+        local_input = get_forward().npu_a3_local_attention_input
+        local_plan = get_dsa_token_shard_plan(forward_batch) if local_input else None
         bs = q_lora.shape[0]
 
         # A rank that scores only its own rows projects only those: wq_b is
@@ -373,7 +378,7 @@ class DSANPUIndexerMixin:
         )
         shard = (
             _get_indexer_query_shard(forward_batch, bs)
-            if is_prefill and not uses_prefill_cp
+            if is_prefill and not uses_prefill_cp and not local_input
             else None
         )
         q_sliced_early = (
@@ -556,10 +561,18 @@ class DSANPUIndexerMixin:
             assert indexer_cache_loc is not None, (
                 "NPU DSA+DCP requires allocator-global origin_out_cache_loc metadata"
             )
-            assert indexer_cache_loc.shape[0] == positions.shape[0], (
-                "NPU DSA+DCP origin_out_cache_loc metadata has an incompatible "
-                f"length: {indexer_cache_loc.shape[0]} != {positions.shape[0]}"
-            )
+            if local_plan is not None:
+                write_rows = indexer_cache_loc.shape[0]
+                if write_rows not in (local_plan.num_tokens, local_plan.num_tokens_pad):
+                    raise RuntimeError(
+                        "A3 local indexer key rows disagree with allocator slots"
+                    )
+                k = gather_dsa_shard_rows(k, local_plan)[:write_rows]
+            else:
+                assert indexer_cache_loc.shape[0] == positions.shape[0], (
+                    "NPU DSA+DCP origin_out_cache_loc metadata has an incompatible "
+                    f"length: {indexer_cache_loc.shape[0]} != {positions.shape[0]}"
+                )
         pool = get_token_to_kv_pool()
         # Hybrid pools (Kimi K2/K3) keep the index buffers on the inner
         # full-attn pool, which is keyed by compact (dense) layer ids;
@@ -606,7 +619,14 @@ class DSANPUIndexerMixin:
             )
         else:
             pool.set_index_k_buffer(layer_id, indexer_cache_loc, k)
-        if is_prefill:
+        if local_plan is not None:
+            actual_seq_lengths_q = dsa_token_shard_cumulative_query_lens(
+                forward_batch, local_plan, k.device
+            )
+            actual_seq_lengths_kv = dsa_token_shard_key_lens(
+                forward_batch, local_plan, k.device
+            )
+        elif is_prefill:
             if (
                 self.dsa_enable_prefill_cp
                 and forward_batch.attn_cp_metadata is not None
@@ -663,6 +683,14 @@ class DSANPUIndexerMixin:
             )
         if _use_ag_after_qlora and input_on_attn_tp_slices:
             weights = scattered_to_tp_attn_full(weights, forward_batch)
+        if local_plan is not None and local_plan.local_end <= local_plan.local_start:
+            forward_batch.npu_indexer_topk_is_local = True
+            return torch.full(
+                (local_plan.rows, self.index_topk),
+                -1,
+                dtype=torch.int32,
+                device=k.device,
+            )
         # Take block tables from the (hybrid-unwrapped) full-attn backend:
         # Kimi K2/K3 wrap full-attn + linear backends and the metadata lives
         # on the full-attn side (see the unwrap at the top of forward_npu).
@@ -812,7 +840,13 @@ class DSANPUIndexerMixin:
                     sparse_count=self.index_topk,
                     sparse_mode=3,
                 )[0].squeeze(1)
-            if shard is not None:
+            if local_plan is not None:
+                forward_batch.npu_indexer_topk_is_local = True
+                if topk_indices.shape[0] != local_plan.rows:
+                    topk_indices = self._pad_a3_local_topk(
+                        topk_indices, local_plan.rows
+                    )
+            elif shard is not None:
                 topk_indices = shard.resolve(
                     topk_indices, num_query_tokens, forward_batch
                 )
@@ -820,6 +854,16 @@ class DSANPUIndexerMixin:
                 forward_batch.npu_indexer_topk_is_local = False
             # Keep DSA top-k as [T, K]; NPU attention expands it when needed.
             return topk_indices
+
+    @staticmethod
+    def _pad_a3_local_topk(topk_indices, plan):
+        rows = plan.rows
+        if topk_indices.shape[0] != plan.local_end - plan.local_start:
+            raise RuntimeError("A3 indexer result does not match the live query rows")
+        padding = topk_indices.new_full(
+            (rows - topk_indices.shape[0], topk_indices.shape[1]), -1
+        )
+        return torch.cat((topk_indices, padding), dim=0)
 
     def do_npu_cp_balance_indexer(
         self,

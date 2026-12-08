@@ -340,6 +340,30 @@ def _expected_redistribute_send(x, plan, tp, head, dim):
     return x.reshape(tp, plan.rows, head, dim).contiguous()
 
 
+class TestGatherDsaShardRows(CustomTestCase):
+    def test_gathers_padded_rows_in_rank_order(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from sglang.srt.layers.attention.dsa import dsa_token_shard
+
+        plan = plan_dsa_token_shard([5], [17], tp_size=2, tp_rank=0)
+        local = torch.tensor([[0, 10], [1, 11], [2, 12]])
+        peer = torch.tensor([[3, 13], [4, 14], [-1, -1]])
+
+        def all_gather(out, send):
+            out.copy_(torch.cat((send, peer), dim=0))
+
+        parallel = SimpleNamespace(
+            attn_tp_group=SimpleNamespace(all_gather_into_tensor=all_gather)
+        )
+        with patch.object(dsa_token_shard, "get_parallel", return_value=parallel):
+            out = dsa_token_shard.gather_dsa_shard_rows(local, plan)
+            torch.testing.assert_close(out, torch.cat((local, peer), dim=0))
+            with self.assertRaisesRegex(ValueError, "rank-local row count"):
+                dsa_token_shard.gather_dsa_shard_rows(local[:2], plan)
+
+
 class TestTokenShardAllToAll(CustomTestCase):
     """Round-trip of the collective pair, with the exchange scripted.
 

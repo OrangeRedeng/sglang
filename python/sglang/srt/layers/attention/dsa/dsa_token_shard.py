@@ -274,6 +274,17 @@ def dsa_token_shard_cumulative_key_lens(
     return cached
 
 
+def gather_dsa_shard_rows(
+    tensor: torch.Tensor, plan: DsaTokenShardPlan
+) -> torch.Tensor:
+    """Gather an operand in TP rank order, including scheduler padding."""
+    if tensor.shape[0] != plan.rows:
+        raise ValueError("DSA collective received a different rank-local row count")
+    out = tensor.new_empty((plan.num_tokens_pad, *tensor.shape[1:]))
+    get_parallel().attn_tp_group.all_gather_into_tensor(out, tensor.contiguous())
+    return out
+
+
 def dsa_token_shard_slice(x: torch.Tensor, plan: DsaTokenShardPlan) -> torch.Tensor:
     """This rank's ``plan.rows`` rows, zero-padded at the tail to the row count
     the query has after the all-to-all."""

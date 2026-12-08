@@ -36,6 +36,7 @@ from sglang.srt.layers.attention.dsa.dsa_token_shard import (
     dsa_token_shard_redistribute_heads,
     dsa_token_shard_restore_tokens,
     dsa_token_shard_slice,
+    gather_dsa_shard_rows,
     get_dsa_token_shard_plan,
 )
 from sglang.srt.layers.attention.dsa.utils import (
@@ -435,6 +436,9 @@ def forward_dsa_prepare_npu(
     dynamic_scale = None
     # Resolved here so the core can read the cached plan back.
     shard_plan = get_dsa_token_shard_plan(forward_batch)
+    local_input = runtime_context.get_forward().npu_a3_local_attention_input
+    if local_input and shard_plan is None:
+        raise RuntimeError("A3 local attention input requires the DSA token plan")
     # Prime the first packed prefix before QKV and indexer work is issued.
     if _dsa_dcp_extend_gathers_kv(forward_batch):
         metadata = forward_batch.attn_dcp_metadata
@@ -464,6 +468,11 @@ def forward_dsa_prepare_npu(
         )
     else:
         fused_qkv_a_proj_out = m.fused_qkv_a_proj_with_mqa(hidden_states)[0]
+        if local_input:
+            # Feed the original TP Q_B and KV stores without gathering hidden rows.
+            fused_qkv_a_proj_out = gather_dsa_shard_rows(
+                fused_qkv_a_proj_out, shard_plan
+            )
         # NoPE layers (skip_rope=True, rotary_emb=None; Kimi K2/K3, GLM-5.3
         # Flash) take the unfused split path, like the MLA prepare does.
         if m.rotary_emb is None or m.rotary_emb.is_neox_style:
@@ -599,8 +608,12 @@ def forward_dsa_prepare_npu(
         if not m.skip_topk or (m.is_nextn and prev_topk_indices is None):
             topk_indices = m.indexer(
                 hidden_states,
-                q_lora,
-                positions,
+                q_lora[shard_plan.local_start : shard_plan.local_end_with_pad]
+                if local_input
+                else q_lora,
+                positions[shard_plan.local_start : shard_plan.local_end_with_pad]
+                if local_input
+                else positions,
                 forward_batch,
                 m.layer_id,
                 input_on_attn_tp_slices,
@@ -949,7 +962,7 @@ class RankLocalDsaOutput(NamedTuple):
     hidden_states: torch.Tensor
 
 
-def _project_local_dsa_rows(m, attn_output, plan):
+def a3_local_output_weight(m):
     from sglang.srt.hardware_backend.npu.utils import NPUACLFormat
     from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 
@@ -959,12 +972,20 @@ def _project_local_dsa_rows(m, attn_output, plan):
         or not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
         or m.o_proj.bias is not None
         or weight.dtype != torch.bfloat16
+        or m.w_vc is None
         or m.w_vc.dtype != torch.bfloat16
-        or attn_output.dtype != torch.bfloat16
         or weight.shape != (m.o_proj.output_size, m.num_local_heads * m.v_head_dim)
         or m.w_vc.shape != (m.num_local_heads, m.kv_lora_rank, m.v_head_dim)
         or torch.ops.npu.get_npu_format(weight) != NPUACLFormat.ACL_FORMAT_ND
     ):
+        return None
+
+    return weight
+
+
+def _project_local_dsa_rows(m, attn_output, plan):
+    weight = a3_local_output_weight(m)
+    if weight is None or attn_output.dtype != torch.bfloat16:
         return None
 
     group = get_parallel().attn_tp_group

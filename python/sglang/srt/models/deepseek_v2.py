@@ -104,6 +104,7 @@ from sglang.srt.layers.layer_boundary.contracts import BatchVariant
 from sglang.srt.layers.layer_boundary.layout import TokenAxis
 from sglang.srt.layers.layer_boundary.residual import access as residual_access
 from sglang.srt.layers.layer_boundary.residual import batch as residual_batch
+from sglang.srt.layers.layer_boundary.residual.add_norm import PLAIN_ADD
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.layers.linear import (
     ColumnParallelLinear,
@@ -272,6 +273,7 @@ if _is_cuda:
 elif _is_npu:
     from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
         RankLocalDsaOutput,
+        a3_local_output_weight,
         forward_dsa_core_npu,
         forward_dsa_prepare_npu,
         forward_mha_core_npu,
@@ -3068,7 +3070,7 @@ class DeepseekV2DecoderLayer(nn.Module):
             and layer_id % config.moe_layer_freq == 0
         )
 
-    def _a3_local_projection_plan(self, forward_batch):
+    def _supports_a3_local_projection(self, forward_batch):
         if (
             self.config.model_type != "glm_moe_dsa"
             or not self.self_attn.use_dsa
@@ -3081,9 +3083,15 @@ class DeepseekV2DecoderLayer(nn.Module):
             or self.ffn_boundary.plan.variant_for(forward_batch)
             is not BatchVariant.ORDINARY
             or self.ffn_boundary.fusions is not None
+            or a3_local_output_weight(self.self_attn) is None
         ):
-            return None
+            return False
 
+        return True
+
+    def _a3_local_projection_plan(self, forward_batch):
+        if not self._supports_a3_local_projection(forward_batch):
+            return None
         from sglang.srt.hardware_backend.npu.moe.fuseep import a3_megamoe_local_plan
 
         plan = a3_megamoe_local_plan(forward_batch)
@@ -3111,14 +3119,23 @@ class DeepseekV2DecoderLayer(nn.Module):
         prev_topk_indices: Optional[torch.Tensor] = None,
         captured_last_layer_outputs: Optional[AuxHiddenStateAccumulator] = None,
         next_full_attention_layer_id: Optional[int] = None,
+        keep_a3_residual: bool = False,
     ) -> torch.Tensor:
         hidden_states_orig = residual_access.buffer(hidden_states)
-        hidden_states = self.attn_boundary.prepare(
-            hidden_states,
-            forward_batch,
-            capture_gathered=captured_last_layer_outputs,
-            quant_format=self._resolve_gfx95_quant_format(),
-        )
+        local_input = _is_npu and get_forward().npu_a3_residual_carried
+        if local_input:
+            stream = residual_batch.stream_of(forward_batch)
+            contribution, residual = stream.input(hidden_states)
+            hidden_states, residual = self.input_layernorm(contribution, residual)
+            stream.write(residual)
+            get_forward().set("npu_a3_residual_carried", False)
+        else:
+            hidden_states = self.attn_boundary.prepare(
+                hidden_states,
+                forward_batch,
+                capture_gathered=captured_last_layer_outputs,
+                quant_format=self._resolve_gfx95_quant_format(),
+            )
 
         local_plan = None
         if (
@@ -3129,10 +3146,14 @@ class DeepseekV2DecoderLayer(nn.Module):
         ):
             local_plan = self._a3_local_projection_plan(forward_batch)
         projection_scope = (
-            get_forward().scoped(npu_a3_local_projection=True)
+            get_forward().scoped(
+                npu_a3_local_projection=True, npu_a3_local_attention_input=local_input
+            )
             if local_plan is not None
             else nullcontext()
         )
+        if local_input and local_plan is None:
+            raise RuntimeError("A3 rank-local residual lost its next attention layout")
         with projection_scope, self.self_attn.maybe_use_decode_attn_tp(forward_batch):
             if getattr(self.self_attn, "defer_cp_decode_attn_tp", False):
                 assert get_cp_decode_attn_tp_ctx().use_decode_attn_tp == (
@@ -3158,7 +3179,14 @@ class DeepseekV2DecoderLayer(nn.Module):
             forward_batch, next_full_attention_layer_id
         )
 
-        if local_plan is not None and isinstance(hidden_states, RankLocalDsaOutput):
+        local_output = local_plan is not None and isinstance(
+            hidden_states, RankLocalDsaOutput
+        )
+        if local_input and not local_output:
+            raise RuntimeError(
+                "A3 rank-local attention must project a complete local result"
+            )
+        if local_output:
             stream = residual_batch.stream_of(forward_batch)
             residual = stream.residual
             if residual.shape[0] == local_plan.num_tokens_pad:
@@ -3198,7 +3226,14 @@ class DeepseekV2DecoderLayer(nn.Module):
                 forward_batch,
                 gemm_output_zero_allocator,
             )
-        hidden_states = ffn_exit.finish(hidden_states)
+        if local_output and keep_a3_residual:
+            hidden_states = stream.record(hidden_states, PLAIN_ADD)
+            get_forward().set("npu_a3_residual_carried", True)
+            print_info_once(
+                "A3 MegaMoE: carrying local residuals between decoder layers"
+            )
+        else:
+            hidden_states = ffn_exit.finish(hidden_states)
 
         return (hidden_states, topk_indices)
 
@@ -3539,6 +3574,24 @@ class DeepseekV2Model(nn.Module):
                 normal_end_layer = self.first_k_dense_replace
             elif self.first_k_dense_replace < normal_start_layer:
                 normal_end_layer = normal_start_layer = 0
+        keep_local = (
+            _is_npu
+            and self.config.model_type == "glm_moe_dsa"
+            and envs.SGLANG_NPU_A3_MEGAMOE_KEEP_LOCAL_RESIDUAL.get()
+            and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+            and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+            and self.pp_group.world_size == 1
+            and not self.layers_to_capture
+            and not forward_batch.can_run_tbo
+            and forward_batch.spec_info is None
+            and not envs.SGLANG_USE_AG_AFTER_QLORA.get()
+            and not get_exec().features.enable_return_indexer_topk
+        )
+        if keep_local:
+            from sglang.srt.hardware_backend.npu.moe.fuseep import a3_megamoe_local_plan
+
+            keep_local = a3_megamoe_local_plan(forward_batch) is not None
+            get_forward().set("npu_a3_residual_carried", False)
         # Append-compatible, so the shared capture path below is unchanged.
         aux_hidden_states = AuxHiddenStatePacker(len(self.layers_to_capture))
         for i in range(normal_start_layer, normal_end_layer):
@@ -3563,6 +3616,17 @@ class DeepseekV2Model(nn.Module):
                     else None,
                     next_full_attention_layer_id=self.next_full_attention_layer_id.get(
                         i
+                    ),
+                    **(
+                        {"keep_a3_residual": True}
+                        if keep_local
+                        and i + 1 < normal_end_layer
+                        and type(layer) is DeepseekV2DecoderLayer
+                        and type(self.layers[i + 1]) is DeepseekV2DecoderLayer
+                        and self.layers[i + 1]._supports_a3_local_projection(
+                            forward_batch
+                        )
+                        else {}
                     ),
                 )
                 index_topk_share.update(topk_indices)
