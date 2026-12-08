@@ -25,6 +25,7 @@ from sglang.srt.hardware_backend.npu.attention.mla_preprocess import (
 )
 from sglang.srt.hardware_backend.npu.dcp_extend_gather import (
     NPUDecodeContextParallelMetadata,
+    dcp_all_gather_async,
     dcp_extend_crop_free,
     dcp_extend_gather_buffer,
     dcp_extend_gathers_kv,
@@ -45,6 +46,7 @@ from sglang.srt.layers.dcp.planner import prepare_decode_context_parallel_metada
 from sglang.srt.layers.layer_boundary import get_attn_tp_context
 from sglang.srt.layers.moe.utils import is_tbo_enabled
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
+from sglang.srt.model_executor.runner import get_is_capture_mode
 from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
 from sglang.srt.utils import print_info_once
@@ -575,6 +577,23 @@ def forward_dsa_prepare_npu(
             )
 
     backend = get_mla_dcp_backend(forward_context.get_attn_backend())
+    partial_attention = backend.uses_dcp_partial_attention(forward_batch)
+    decode_q_gather = (
+        envs.SGLANG_NPU_DCP_DECODE_Q_PREISSUE.get()
+        and forward_batch.forward_mode.is_decode()
+        and partial_attention
+        and not get_is_capture_mode()
+        and q_pe.dtype == q_nope_out.dtype == torch.bfloat16
+    )
+    if decode_q_gather:
+        group = get_parallel().dcp_group
+        q_send = torch.cat((q_pe.transpose(0, 1), q_nope_out.transpose(0, 1)), dim=-1)
+        q_recv = q_send.new_empty(
+            (group.world_size * q_send.shape[0], *q_send.shape[1:])
+        )
+        q_work = dcp_all_gather_async(group, q_recv, q_send)
+        print_info_once("NPU DSA: issuing the decode query gather before the indexer")
+
     if not m.skip_topk or (m.is_nextn and prev_topk_indices is None):
         topk_indices = m.indexer(
             hidden_states,
@@ -588,7 +607,7 @@ def forward_dsa_prepare_npu(
         # DSA layers that skip the indexer reuse ``prev_topk_indices``. Remap
         # only when a fresh global top-k is produced so shared-index layers do
         # not repeat the same DCP partitioning work.
-        if backend.uses_dcp_partial_attention(forward_batch):
+        if partial_attention:
             parallel = runtime_context.get_parallel()
             topk_indices = dcp_layout.remap_dcp_sparse_indices(
                 topk_indices,
@@ -599,7 +618,12 @@ def forward_dsa_prepare_npu(
     else:
         topk_indices = prev_topk_indices
 
-    if backend.uses_dcp_partial_attention(forward_batch):
+    if decode_q_gather:
+        if q_work is not None:
+            q_work.wait()
+        rope, nope = q_recv.split((q_pe.shape[-1], q_nope_out.shape[-1]), dim=-1)
+        q_nope_out, q_pe = nope.transpose(0, 1), rope.transpose(0, 1)
+    elif partial_attention:
         q_nope_out, q_pe = dcp_comm.all_gather_q_for_mla_decode(q_nope_out, q_pe)
 
     topk_indices = maybe_capture_indexer_topk(m.layer_id, topk_indices)

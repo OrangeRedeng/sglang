@@ -1433,6 +1433,7 @@ class Envs:
     SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH = EnvBool(False)
     SGLANG_NPU_DSA_CACHE_EXTEND_QUERY_LENS = EnvBool(False)
     SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A = EnvBool(False)
+    SGLANG_NPU_DCP_DECODE_Q_PREISSUE = EnvBool(False)
     # Enable int4x2 weights loading
     SGLANG_NPU_W4A4_NEW_PACKING = EnvBool(False)
     # Opt in to fused MHA KV writes. Disabled by default because ScatterPa
