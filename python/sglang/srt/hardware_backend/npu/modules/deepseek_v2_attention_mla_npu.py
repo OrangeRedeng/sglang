@@ -1031,6 +1031,7 @@ def a3_local_output_weight(m):
     weight = getattr(m.o_proj, "weight", None)
     if (
         weight is None
+        or weight.device.type != "npu"
         or not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
         or m.o_proj.bias is not None
         or weight.dtype != torch.bfloat16

@@ -2340,7 +2340,23 @@ class AscendAttnBackend(AttentionBackend):
                     layer, forward_batch.out_cache_loc, k, k_rope
                 )
         q_nope, q_pe = q, q_rope
-        k_nope, k_pe = self.token_to_kv_pool.get_kv_buffer(layer.layer_id)
+        dcp_metadata = forward_batch.attn_dcp_metadata
+        gathered_kv = (
+            isinstance(dcp_metadata, NPUDecodeContextParallelMetadata)
+            and dcp_metadata.extend_kv is not None
+        )
+        cp_prefill = (
+            is_prefill
+            and is_dsa_enable_prefill_cp()
+            and forward_batch.attn_cp_metadata is not None
+        )
+        if (
+            not envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+            or not gathered_kv
+            or cp_prefill
+            or self.qk_rope_head_dim == 0
+        ):
+            k_nope, k_pe = self.token_to_kv_pool.get_kv_buffer(layer.layer_id)
 
         # The BF16 MLA interface needs explicit zero RoPE tensors.
         if (
@@ -2405,11 +2421,7 @@ class AscendAttnBackend(AttentionBackend):
                 forward_batch, dsa_token_shard_plan, q.device
             )
 
-        if (
-            is_prefill
-            and is_dsa_enable_prefill_cp()
-            and forward_batch.attn_cp_metadata is not None
-        ):
+        if cp_prefill:
             attn_out = self.do_cp_balance_attn(
                 q_nope,
                 k_nope,
@@ -2427,11 +2439,7 @@ class AscendAttnBackend(AttentionBackend):
                 attn_out[logical_rows:].zero_()
         else:
             # extend_kv is set by the model only for a DCP extend that gathered the KV.
-            dcp_metadata = forward_batch.attn_dcp_metadata
-            if (
-                isinstance(dcp_metadata, NPUDecodeContextParallelMetadata)
-                and dcp_metadata.extend_kv is not None
-            ):
+            if gathered_kv:
                 return self._forward_sparse_dcp_gathered(
                     q_nope,
                     q_pe,

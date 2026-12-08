@@ -3698,6 +3698,7 @@ class DeepseekV2Model(nn.Module):
                 normal_end_layer = normal_start_layer = 0
         keep_local = (
             _is_npu
+            and dsa_forward_uses_topk
             and self.config.model_type == "glm_moe_dsa"
             and envs.SGLANG_NPU_A3_MEGAMOE_KEEP_LOCAL_RESIDUAL.get()
             and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
