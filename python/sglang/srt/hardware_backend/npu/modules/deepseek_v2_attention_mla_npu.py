@@ -585,6 +585,7 @@ def forward_dsa_prepare_npu(
         and not get_is_capture_mode()
         and q_pe.dtype == q_nope_out.dtype == torch.bfloat16
     )
+    q_work = None
     if decode_q_gather:
         group = get_parallel().dcp_group
         q_send = torch.cat((q_pe.transpose(0, 1), q_nope_out.transpose(0, 1)), dim=-1)
@@ -594,33 +595,36 @@ def forward_dsa_prepare_npu(
         q_work = dcp_all_gather_async(group, q_recv, q_send)
         print_info_once("NPU DSA: issuing the decode query gather before the indexer")
 
-    if not m.skip_topk or (m.is_nextn and prev_topk_indices is None):
-        topk_indices = m.indexer(
-            hidden_states,
-            q_lora,
-            positions,
-            forward_batch,
-            m.layer_id,
-            input_on_attn_tp_slices,
-            dynamic_scale,
-        )
-        # DSA layers that skip the indexer reuse ``prev_topk_indices``. Remap
-        # only when a fresh global top-k is produced so shared-index layers do
-        # not repeat the same DCP partitioning work.
-        if partial_attention:
-            parallel = runtime_context.get_parallel()
-            topk_indices = dcp_layout.remap_dcp_sparse_indices(
-                topk_indices,
-                parallel.attn_dcp_size,
-                parallel.attn_dcp_rank,
-                interleave_size=forward_context.get_attn_backend().page_size,
+    try:
+        if not m.skip_topk or (m.is_nextn and prev_topk_indices is None):
+            topk_indices = m.indexer(
+                hidden_states,
+                q_lora,
+                positions,
+                forward_batch,
+                m.layer_id,
+                input_on_attn_tp_slices,
+                dynamic_scale,
             )
-    else:
-        topk_indices = prev_topk_indices
+            # DSA layers that skip the indexer reuse ``prev_topk_indices``. Remap
+            # only when a fresh global top-k is produced so shared-index layers do
+            # not repeat the same DCP partitioning work.
+            if partial_attention:
+                parallel = runtime_context.get_parallel()
+                topk_indices = dcp_layout.remap_dcp_sparse_indices(
+                    topk_indices,
+                    parallel.attn_dcp_size,
+                    parallel.attn_dcp_rank,
+                    interleave_size=forward_context.get_attn_backend().page_size,
+                )
+        else:
+            topk_indices = prev_topk_indices
 
-    if decode_q_gather:
+    finally:
         if q_work is not None:
             q_work.wait()
+
+    if decode_q_gather:
         rope, nope = q_recv.split((q_pe.shape[-1], q_nope_out.shape[-1]), dim=-1)
         q_nope_out, q_pe = nope.transpose(0, 1), rope.transpose(0, 1)
     elif partial_attention:
@@ -933,17 +937,20 @@ class RankLocalDsaOutput(NamedTuple):
 
 
 def _project_local_dsa_rows(m, attn_output, plan):
+    from sglang.srt.hardware_backend.npu.utils import NPUACLFormat
     from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 
-    weight = m.o_proj.weight
+    weight = getattr(m.o_proj, "weight", None)
     if (
-        not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
+        weight is None
+        or not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
         or m.o_proj.bias is not None
         or weight.dtype != torch.bfloat16
         or m.w_vc.dtype != torch.bfloat16
         or attn_output.dtype != torch.bfloat16
         or weight.shape != (m.o_proj.output_size, m.num_local_heads * m.v_head_dim)
         or m.w_vc.shape != (m.num_local_heads, m.kv_lora_rank, m.v_head_dim)
+        or torch.ops.npu.get_npu_format(weight) != NPUACLFormat.ACL_FORMAT_ND
     ):
         return None
 

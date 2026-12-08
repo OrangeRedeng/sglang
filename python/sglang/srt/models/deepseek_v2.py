@@ -3070,7 +3070,8 @@ class DeepseekV2DecoderLayer(nn.Module):
 
     def _a3_local_projection_plan(self, forward_batch):
         if (
-            not self.self_attn.use_dsa
+            self.config.model_type != "glm_moe_dsa"
+            or not self.self_attn.use_dsa
             or self.is_nextn
             or not isinstance(self.mlp, DeepseekV2MoE)
             or self.mlp.is_hash
