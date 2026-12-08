@@ -254,6 +254,23 @@ class TestPackedGatherCompletion(unittest.TestCase):
         self.assertTrue(torch.equal(out, expected))
         self.assertEqual(group.waited, 3)
 
+    def test_paired_gather_keeps_the_same_chunk_major_layout(self):
+        group = _DelayedGroup()
+        plan = plan_dcp_packed_read(12, 2, 2, chunks=3)
+        send = torch.arange(plan.send_rows, dtype=torch.int64).view(-1, 1)
+        rope = send + 1000
+        out = send.new_zeros((plan.rows, 1))
+        rope_out = torch.zeros_like(out)
+        dcp_issue_gather_chunks(group, out, send, plan, paired=(rope_out, rope))
+        self.assertEqual(group.waited, 2 * plan.chunks)
+        torch.testing.assert_close(
+            rope_out[: plan.gathered_rows] - out[: plan.gathered_rows],
+            torch.full_like(out[: plan.gathered_rows], 1000),
+        )
+        torch.testing.assert_close(
+            out[plan.gathered_rows :], torch.zeros_like(out[plan.gathered_rows :])
+        )
+
     def test_single_chunk_preserves_synchronous_path(self):
         group = _DelayedGroup()
         out = torch.empty((10, 1), dtype=torch.int64)

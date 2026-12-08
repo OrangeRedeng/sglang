@@ -211,7 +211,11 @@ def build_dcp_extend_gather_plan(
         and prefix_lens[0] > 0
     ):
         return plan_dcp_packed_read(
-            prefix_lens[0], extend_lens[0], parallel.dcp_size, interleave_size
+            prefix_lens[0],
+            extend_lens[0],
+            parallel.dcp_size,
+            interleave_size,
+            chunks=envs.SGLANG_NPU_DCP_PACKED_CHUNKS.get(),
         )
     plan = plan_dcp_extend_gather(
         prefix_lens,
@@ -389,7 +393,12 @@ def dcp_all_gather_async(group, out: torch.Tensor, send: torch.Tensor):
 
 
 def dcp_issue_gather_chunks(
-    group, out: torch.Tensor, send: torch.Tensor, plan: DcpPackedReadPlan
+    group,
+    out: torch.Tensor,
+    send: torch.Tensor,
+    plan: DcpPackedReadPlan,
+    *,
+    paired: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> None:
     """Fill ``out``'s prefix region with the all-gather of ``send``.
 
@@ -410,19 +419,23 @@ def dcp_issue_gather_chunks(
     Wait for each chunk on the calling stream before it records the ready
     event. HCCL's default wait enqueues a completion dependency on that stream.
     """
+    pairs = ((out, send),) if paired is None else ((out, send), paired)
     c = plan.dcp_size
     if plan.chunks <= 1:
-        group.all_gather_into_tensor(out[: plan.gathered_rows], send)
+        for dst, src in pairs:
+            group.all_gather_into_tensor(dst[: plan.gathered_rows], src)
         return
     q, rem = divmod(plan.send_rows, plan.chunks)
-    n = plan.chunks
     works = []
     st = 0
-    for k in range(n):
-        sz = q + (rem if k == n - 1 else 0)
-        works.append(
-            dcp_all_gather_async(group, out[c * st : c * (st + sz)], send[st : st + sz])
-        )
+    for k in range(plan.chunks):
+        sz = q + (rem if k == plan.chunks - 1 else 0)
+        for dst, src in pairs:
+            works.append(
+                dcp_all_gather_async(
+                    group, dst[c * st : c * (st + sz)], src[st : st + sz]
+                )
+            )
         st += sz
     for work in works:
         if work is not None:

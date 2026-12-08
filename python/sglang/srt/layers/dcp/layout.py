@@ -340,7 +340,12 @@ _DCP_GATHER_CHUNKS = 8
 
 
 def plan_dcp_packed_read(
-    prefix_len: int, extend_len: int, dcp_size: int, interleave_size: int = 1
+    prefix_len: int,
+    extend_len: int,
+    dcp_size: int,
+    interleave_size: int = 1,
+    *,
+    chunks: int = 0,
 ) -> DcpPackedReadPlan:
     """Sizes of the packed rank-major buffer for a one-request extend."""
     prefix_len = int(prefix_len)
@@ -361,11 +366,11 @@ def plan_dcp_packed_read(
         rows=gathered_rows + extend_len,
         interleave_size=b,
         local_lens=local_lens,
-        chunks=dcp_gather_chunks_for(send_rows),
+        chunks=dcp_gather_chunks_for(send_rows, chunks),
     )
 
 
-def dcp_gather_chunks_for(send_rows: int) -> int:
+def dcp_gather_chunks_for(send_rows: int, chunks: int = 0) -> int:
     """The effective D2v2 sub-all-gather count for a send this long.
 
     The configured chunk count clamped to what the send can actually be cut
@@ -374,7 +379,9 @@ def dcp_gather_chunks_for(send_rows: int) -> int:
     rather than being a special case. 1 is "off": the monolithic collective and
     the rank-major layout, bit for bit.
     """
-    chunks = _DCP_GATHER_CHUNKS
+    if chunks < 0:
+        raise ValueError("Packed DCP chunk count must be nonnegative")
+    chunks = chunks or _DCP_GATHER_CHUNKS
     if chunks <= 1:
         return 1
     return min(chunks, max(1, int(send_rows)))

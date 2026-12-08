@@ -779,8 +779,17 @@ class _DcpGatherPrefetcher:
             out_rope = dcp_extend_gather_buffer(
                 f"packed_rope_{slot}", send_rope, plan.rows
             )
-            dcp_issue_gather_chunks(parallel.dcp_group, out_nope, send_nope, plan)
-            dcp_issue_gather_chunks(parallel.dcp_group, out_rope, send_rope, plan)
+            if envs.SGLANG_NPU_DCP_PACKED_INTERLEAVE_KV.get():
+                dcp_issue_gather_chunks(
+                    parallel.dcp_group,
+                    out_nope,
+                    send_nope,
+                    plan,
+                    paired=(out_rope, send_rope),
+                )
+            else:
+                dcp_issue_gather_chunks(parallel.dcp_group, out_nope, send_nope, plan)
+                dcp_issue_gather_chunks(parallel.dcp_group, out_rope, send_rope, plan)
             ready = self.stream.record_event()
         return layer_id, out_nope, out_rope, ready
 
@@ -802,7 +811,9 @@ class _DcpGatherPrefetcher:
         # the buffer's cached reference while attention still holds its data.
         out_nope.record_stream(compute_stream)
         out_rope.record_stream(compute_stream)
-        _write_packed_extend_tail(out_nope, out_rope, k_nope, k_pe, plan)
+        interleave = envs.SGLANG_NPU_DCP_PACKED_INTERLEAVE_KV.get()
+        if not interleave:
+            _write_packed_extend_tail(out_nope, out_rope, k_nope, k_pe, plan)
 
         if self.prefetch:
             pool = get_token_to_kv_pool()
@@ -818,6 +829,8 @@ class _DcpGatherPrefetcher:
                 metadata.packed_pending = self._gather_prefix(
                     m, metadata, plan, next_layer
                 )
+        if interleave:
+            _write_packed_extend_tail(out_nope, out_rope, k_nope, k_pe, plan)
         return out_nope, out_rope
 
 
