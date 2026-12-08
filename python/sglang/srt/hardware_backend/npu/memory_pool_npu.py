@@ -21,7 +21,7 @@ from sglang.srt.mem_cache.memory_pool import (
     get_tensor_size_bytes,
     unwrap_write_loc,
 )
-from sglang.srt.runtime_context import get_disagg, get_parallel
+from sglang.srt.runtime_context import get_disagg, get_forward, get_parallel
 from sglang.srt.utils import get_bool_env_var
 from sglang.srt.utils.async_probe import maybe_detect_oob
 from sglang.srt.utils.device import is_npu
@@ -1446,6 +1446,62 @@ class NPUMLATokenToKVPool(MLATokenToKVPool):
         layer_id = layer.layer_id
         self._set_kv_buffer_npu(layer, layer_id, loc, cache_k, cache_v)
 
+    def _scatter_paired_dsa_kv(self, loc, cache_k, cache_v, layer_id) -> bool:
+        if (
+            self.dcp_size <= 1
+            or self.is_draft_worker
+            or self.use_fia_nz
+            or self.use_combined_kv_buffer
+            or self.store_dtype != torch.bfloat16
+            or cache_k.dtype != torch.bfloat16
+            or cache_v.dtype != torch.bfloat16
+            or self.qk_rope_head_dim != 64
+            or self.kv_lora_rank != 512
+        ):
+            return False
+
+        from sglang.srt.hardware_backend.npu.a3_fusions import a3_native_op
+        from sglang.srt.hardware_backend.npu.utils import is_npu_op_supported
+        from sglang.srt.model_executor.forward_mode import ForwardMode
+        from sglang.srt.model_executor.runner_utils.prefill_graph import (
+            is_in_prefill_graph_scope,
+        )
+
+        batch = get_forward().forward_batch
+        if (
+            batch is None
+            or batch.forward_mode is not ForwardMode.EXTEND
+            or loc is not batch.out_cache_loc
+            or batch.spec_info is not None
+            or is_in_prefill_graph_scope()
+            or a3_native_op("npu_scatter_pa_kv_cache", ("cache_mode",), 0) is None
+            or not callable(getattr(torch_npu, "npu_scatter_pa_kv_cache", None))
+            or not is_npu_op_supported(scatter_pa_kv_cache)
+        ):
+            return False
+
+        cached = getattr(batch, "npu_dsa_owned_write_slots", None)
+        if cached is None or cached[0] is not loc:
+            # RunnerIds emits -1 for non-owners and the allocator reserves slot
+            # zero for padding. Compute the exact compact write list once for
+            # the forward; the vendor scatter requires valid physical slots.
+            flat_loc = loc.view(-1)
+            rows = torch.nonzero(flat_loc > 0, as_tuple=True)[0]
+            slots = flat_loc.index_select(0, rows).to(torch.int32)
+            cached = batch.npu_dsa_owned_write_slots = (loc, rows, slots)
+        _, rows, slots = cached
+        if rows.numel():
+            offset = self._kv_local_offset(layer_id)
+            scatter_pa_kv_cache(
+                cache_k.view(-1, 1, self.kv_lora_rank).index_select(0, rows),
+                cache_v.view(-1, 1, self.qk_rope_head_dim).index_select(0, rows),
+                self.k_buffer[offset],
+                self.v_buffer[offset],
+                slots,
+                cache_mode="Norm",
+            )
+        return True
+
     def _set_kv_buffer_npu(
         self,
         layer: "RadixAttention",
@@ -1500,6 +1556,11 @@ class NPUMLATokenToKVPool(MLATokenToKVPool):
 
         if self.use_fia_nz:
             self._set_fia_nz_kv_buffer(layer_id, loc, cache_k, cache_v)
+            return
+
+        if envs.SGLANG_NPU_DSA_PAIRED_KV_SCATTER.get() and self._scatter_paired_dsa_kv(
+            loc, cache_k, cache_v, layer_id
+        ):
             return
 
         self._scatter_cache(

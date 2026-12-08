@@ -82,6 +82,7 @@ class NPUDecodeContextParallelMetadata(DecodeContextParallelMetadata):
     # The token shard, the packed read and the sparse operator read it.
     extend_crop_free: bool = False
     # The next packed prefix and the event that makes it readable.
+    packed_prefix_read_indices: Optional[torch.Tensor] = None
     packed_pending: Optional[Tuple[int, torch.Tensor, torch.Tensor, torch.Event]] = None
     packed_started: bool = False
     # Keep logical positions for index sharing and reuse their packed mapping.

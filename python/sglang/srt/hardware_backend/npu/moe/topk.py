@@ -22,7 +22,7 @@ from sglang.srt.layers.moe.topk import (
     select_experts,
 )
 from sglang.srt.layers.moe.utils import has_per_rank_fused_shared_slots
-from sglang.srt.runtime_context import get_exec
+from sglang.srt.runtime_context import get_exec, get_forward
 from sglang.srt.utils import print_info_once
 
 if TYPE_CHECKING:
@@ -146,6 +146,32 @@ def fused_topk_npu(
     )
 
 
+def _a3_padding_mask(weights, token_count):
+    if envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get():
+        from sglang.srt.model_executor.forward_mode import ForwardMode
+        from sglang.srt.model_executor.runner_utils.prefill_graph import (
+            is_in_prefill_graph_scope,
+        )
+
+        batch = get_forward().forward_batch
+        if (
+            batch is not None
+            and batch.forward_mode is ForwardMode.EXTEND
+            and not is_in_prefill_graph_scope()
+        ):
+            cached = getattr(batch, "npu_a3_moe_padding_mask", None)
+            if (
+                cached is None
+                or cached[0] is not token_count
+                or cached[1].device != weights.device
+                or cached[1].shape[0] != weights.shape[0]
+            ):
+                cached = (token_count, _padded_row_mask(weights, token_count)[:, None])
+                batch.npu_a3_moe_padding_mask = cached
+            return cached[1]
+    return _padded_row_mask(weights, token_count)[:, None]
+
+
 def _finalize_topk_npu(
     *,
     topk_ids,
@@ -238,7 +264,7 @@ def _finalize_topk_npu(
                     recorder_ids = routed_ids.clone()
                     recorder_ids[num_token_non_padded:].fill_(-1)
         elif num_token_non_padded is not None:
-            mask = _padded_row_mask(topk_weights, num_token_non_padded)[:, None]
+            mask = _a3_padding_mask(topk_weights, num_token_non_padded)
             topk_weights.masked_fill_(mask, 0)
             if recording:
                 recorder_ids = routed_ids.masked_fill(mask, -1)

@@ -424,6 +424,31 @@ class NarrowDsaQuery(NamedTuple):
     input_rows: int
 
 
+def _dsa_q_b_with_int8_operand(m, q_lora, forward_batch):
+    operand, scale = q_lora, None
+    if (
+        envs.SGLANG_NPU_DSA_REUSE_Q_LORA_INT8.get()
+        and not m.skip_topk
+        and m.alt_stream is None
+        and q_lora.dtype == torch.bfloat16
+    ):
+        from sgl_kernel_npu.operators.quant import dynamic_quant
+
+        from sglang.srt.hardware_backend.npu.a3_fusions import dynamic_int8_linear
+        from sglang.srt.hardware_backend.npu.moe.fuseep import a3_megamoe_local_plan
+
+        if (
+            a3_megamoe_local_plan(forward_batch) is not None
+            and dynamic_int8_linear(m.q_b_proj)
+            and dynamic_int8_linear(m.indexer.wq_b)
+        ):
+            q_lora, scale = dynamic_quant(q_lora.contiguous())
+            operand = (q_lora, scale)
+            print_info_once("A3 DSA: sharing the INT8 Q-LoRA operand with the indexer")
+    query = m.q_b_proj(operand)[0].view(-1, m.num_local_heads, m.qk_head_dim)
+    return query, q_lora, scale
+
+
 def forward_dsa_prepare_npu(
     m: "DeepseekV2AttentionMLA",
     positions: torch.Tensor,
@@ -506,7 +531,9 @@ def forward_dsa_prepare_npu(
                     q.record_stream(m.alt_stream)
                     q_event = m.alt_stream.record_event()
             else:
-                q = m.q_b_proj(q_lora)[0].view(-1, m.num_local_heads, m.qk_head_dim)
+                q, q_lora, dynamic_scale = _dsa_q_b_with_int8_operand(
+                    m, q_lora, forward_batch
+                )
 
             k_nope, k_pe = latent_cache.unsqueeze(1).split(
                 [m.kv_lora_rank, m.qk_rope_head_dim], dim=-1
@@ -544,7 +571,9 @@ def forward_dsa_prepare_npu(
                     [m.kv_lora_rank, m.qk_rope_head_dim], dim=-1
                 )
                 k_nope = m.kv_a_layernorm(k_nope)
-            q = m.q_b_proj(q_lora)[0].view(-1, m.num_local_heads, m.qk_head_dim)
+            q, q_lora, dynamic_scale = _dsa_q_b_with_int8_operand(
+                m, q_lora, forward_batch
+            )
 
         q_nope, q_pe = q.split([m.qk_nope_head_dim, m.qk_rope_head_dim], dim=-1)
         narrow = (
@@ -615,6 +644,10 @@ def forward_dsa_prepare_npu(
         q_work = dcp_all_gather_async(group, q_recv, q_send)
         print_info_once("NPU DSA: issuing the decode query gather before the indexer")
 
+    if local_input and dynamic_scale is not None:
+        dynamic_scale = dynamic_scale[
+            shard_plan.local_start : shard_plan.local_end_with_pad
+        ]
     try:
         if not m.skip_topk or (m.is_nextn and prev_topk_indices is None):
             topk_indices = m.indexer(
@@ -783,6 +816,21 @@ class _DcpGatherPrefetcher:
         slot = layer_id % 2
         pool = get_token_to_kv_pool()
         compute_stream = torch.npu.current_stream()
+        parallel = get_parallel()
+        slots = metadata.dcp_local_prefix_kv_indices
+        cached_indices = envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+        if cached_indices:
+            if metadata.packed_prefix_read_indices is None:
+                if slots.numel() != plan.local_lens[parallel.dcp_rank]:
+                    raise ValueError(
+                        "DCP packed prefix slot count disagrees with its plan"
+                    )
+                indices = slots.new_zeros((plan.send_rows,), dtype=torch.int64)
+                indices[: slots.numel()].copy_(slots)
+                metadata.packed_prefix_read_indices = indices
+            # Slot zero is the allocator's dummy row. No remapped index can
+            # reference the extra rank-padding rows returned by this read.
+            slots = metadata.packed_prefix_read_indices
         # The previous reader of this slot and the prefix's pool writes must
         # finish before the side stream reuses the storage.
         self.stream.wait_stream(compute_stream)
@@ -793,11 +841,13 @@ class _DcpGatherPrefetcher:
                 else {"layer_id_override": layer_id}
             )
             send_nope, send_rope = pool.get_mla_kv_buffer(
-                m.attn_mqa, metadata.dcp_local_prefix_kv_indices, **read_kwargs
+                m.attn_mqa, slots, **read_kwargs
             )
-            parallel = get_parallel()
-            send_nope = _pad_dcp_packed_send(send_nope, plan, parallel.dcp_rank)
-            send_rope = _pad_dcp_packed_send(send_rope, plan, parallel.dcp_rank)
+            if cached_indices:
+                slots.record_stream(self.stream)
+            else:
+                send_nope = _pad_dcp_packed_send(send_nope, plan, parallel.dcp_rank)
+                send_rope = _pad_dcp_packed_send(send_rope, plan, parallel.dcp_rank)
             out_nope = dcp_extend_gather_buffer(
                 f"packed_latent_{slot}", send_nope, plan.rows
             )
