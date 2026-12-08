@@ -1,6 +1,6 @@
 import os
 from dataclasses import fields
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple
 
 import torch
 from sgl_kernel_npu.operators.matmul import batch_matmul_transpose
@@ -47,6 +47,7 @@ from sglang.srt.layers.moe.utils import is_tbo_enabled
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
 from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
+from sglang.srt.utils import print_info_once
 
 if TYPE_CHECKING:
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -877,6 +878,45 @@ def _dcp_gather_extend_kv_npu(
     return out_nope, out_rope
 
 
+class RankLocalDsaOutput(NamedTuple):
+    hidden_states: torch.Tensor
+
+
+def _project_local_dsa_rows(m, attn_output, plan):
+    from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+
+    weight = m.o_proj.weight
+    if (
+        not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
+        or m.o_proj.bias is not None
+        or weight.dtype != torch.bfloat16
+        or m.w_vc.dtype != torch.bfloat16
+        or attn_output.dtype != torch.bfloat16
+        or weight.shape != (m.o_proj.output_size, m.num_local_heads * m.v_head_dim)
+        or m.w_vc.shape != (m.num_local_heads, m.kv_lora_rank, m.v_head_dim)
+    ):
+        return None
+
+    group = get_parallel().attn_tp_group
+    heads = m.num_local_heads * group.world_size
+    attn_output = attn_output.reshape(plan.rows, heads, m.kv_lora_rank)
+    valid_rows = max(0, plan.local_end - plan.local_start)
+    if valid_rows < plan.rows:
+        # SFA need only write real queries; the padded tail may be uninitialized.
+        attn_output[valid_rows:].zero_()
+    v_weight = m.w_vc.new_empty((heads, m.kv_lora_rank, m.v_head_dim))
+    group.all_gather_into_tensor(v_weight, m.w_vc.contiguous())
+    values = batch_matmul_transpose(attn_output, v_weight, impl="torch_npu")
+
+    # O is row parallel. Assemble input columns in the same order as V's heads.
+    o_shard = weight.t().contiguous()
+    o_weight = weight.new_empty((heads * m.v_head_dim, m.o_proj.output_size))
+    group.all_gather_into_tensor(o_weight, o_shard)
+    output = values.reshape(plan.rows, -1) @ o_weight
+    print_info_once("A3 MegaMoE: streaming V/O weights for rank-local attention output")
+    return RankLocalDsaOutput(output)
+
+
 def forward_dsa_core_npu(
     m: "DeepseekV2AttentionMLA",
     q_pe: torch.Tensor,
@@ -984,6 +1024,12 @@ def forward_dsa_core_npu(
             k_rope=k_pe.contiguous(),
             topk_indices=attn_topk_indices,
         )
+        if gate is None and runtime_context.get_forward().npu_a3_local_projection:
+            local_output = _project_local_dsa_rows(m, attn_output, dsa_token_shard_plan)
+            if local_output is not None:
+                if dcp_gathers_kv:
+                    dcp_metadata.extend_kv = None
+                return local_output, topk_indices if m.next_skip_topk else None
         attn_output = dsa_token_shard_restore_tokens(
             attn_output.reshape(dsa_token_shard_plan.rows, -1, m.kv_lora_rank),
             dsa_token_shard_plan,
