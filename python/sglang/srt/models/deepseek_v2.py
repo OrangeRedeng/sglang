@@ -231,6 +231,7 @@ from sglang.srt.runtime_context import (
 )
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import (
+    print_info_once,
     BumpAllocator,
     LazyValue,
     is_sail,
@@ -1716,6 +1717,25 @@ class DeepseekV2MoE(nn.Module):
                 if getattr(self, "is_hash", False)
                 else {}
             )
+            if (
+                _is_npu
+                and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+                and get_forward().moe_input_attn_tp_sliced
+                and not self.is_hash
+                and (self.shared_experts is None or self._shared_expert_tp1)
+            ):
+                from sglang.srt.hardware_backend.npu.moe.fuseep import (
+                    a3_megamoe_local_plan,
+                )
+
+                plan = a3_megamoe_local_plan(forward_batch)
+                if plan is not None and hidden_states.shape[0] == plan.rows:
+                    # FuseEP combines back to its input rank, including padded rows.
+                    # Suppress padding weights without changing the rank order or IDs.
+                    valid_rows = max(0, plan.local_end - plan.local_start)
+                    if valid_rows < plan.rows:
+                        topk_kwargs["num_token_non_padded"] = valid_rows
+                    print_info_once("A3 MegaMoE: routing attention-TP local rows")
             topk_output = self.topk(
                 hidden_states,
                 router_logits,
