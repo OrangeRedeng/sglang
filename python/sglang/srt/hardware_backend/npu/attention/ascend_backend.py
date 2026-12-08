@@ -2401,9 +2401,17 @@ class AscendAttnBackend(AttentionBackend):
                         .to(q.device)
                         .to(torch.int32)
                     )
-                else:
+                elif (
+                    envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+                    and forward_batch.forward_mode.is_decode()
+                    and self.forward_metadata.seq_lens_cpu_int is not None
+                ):
                     actual_seq_qlen = self.sparse_decode_query_lens(
                         q.shape[0], q.device
+                    )
+                else:
+                    actual_seq_qlen = (
+                        torch.arange(1, q.shape[0] + 1).to(q.device).to(torch.int32)
                     )
             else:
                 actual_seq_qlen = self.forward_metadata.actual_seq_lengths_q

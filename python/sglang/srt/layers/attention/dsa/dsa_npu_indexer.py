@@ -655,9 +655,19 @@ class DSANPUIndexerMixin:
                         dtype=torch.int32,
                         device=k.device,
                     )
-                else:
+                elif (
+                    envs.SGLANG_NPU_DSA_CACHE_OPERATOR_METADATA.get()
+                    and forward_batch.forward_mode.is_decode()
+                    and attn_backend.forward_metadata.seq_lens_cpu_int is not None
+                ):
                     actual_seq_lengths_q = attn_backend.sparse_decode_query_lens(
                         bs, k.device
+                    )
+                else:
+                    actual_seq_lengths_q = torch.tensor(
+                        [1 + i * 1 for i in range(bs)],
+                        dtype=torch.int32,
+                        device=k.device,
                     )
             else:
                 actual_seq_lengths_q = (
