@@ -718,6 +718,18 @@ class DeepseekV2WeightLoaderMixin:
                         if self.model.start_layer <= layer_id < self.model.end_layer:
                             layer_ids.add(layer_id)
 
+        narrow_a2a = (
+            _is_npu
+            and not is_nextn
+            and envs.SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A.get()
+        )
+        if narrow_a2a:
+            from sglang.srt.layers.attention.dsa.dsa_token_shard import (
+                attach_narrow_a2a_weights,
+            )
+
+            layer_ids = sorted(layer_ids)
+
         for layer_id in layer_ids:
             self_attn = (
                 self.model.layers[layer_id].self_attn
@@ -942,6 +954,9 @@ class DeepseekV2WeightLoaderMixin:
                 )
                 self_attn.w_vc = bind_or_assign(self_attn.w_vc, w_vc.contiguous())
                 self_attn.use_deep_gemm_bmm = True
+
+            if narrow_a2a:
+                attach_narrow_a2a_weights(self_attn)
 
     @classmethod
     def generate_weight_name_filter(cls, logical_experts_map: Dict[int, List[int]]):

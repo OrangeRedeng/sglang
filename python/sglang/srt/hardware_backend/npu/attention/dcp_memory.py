@@ -21,6 +21,12 @@ def runtime_gather_reserve_bytes(
     """
     row_bytes = 0
     prefix_row_bytes = 0
+    projection_bytes = 0
+    stream_projection = (
+        envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+        and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+        and get_exec().moe.fuseep_mode == 3
+    )
     for layer in model.modules():
         # Prepared projection rings are already resident in the free-memory sample.
         projection = getattr(layer, "w_vc_qrep", None)
@@ -35,6 +41,23 @@ def runtime_gather_reserve_bytes(
                 prefix_row_bytes,
                 (layer.kv_lora_rank + layer.qk_rope_head_dim) * kv_element_size,
             )
+            if stream_projection:
+                tp = get_parallel().attn_tp_size
+                heads = layer.num_local_heads * tp
+                value_width = heads * layer.v_head_dim
+                local_rows = (tokens + tp - 1) // tp
+                # Budget O's full weight and send buffer, V's full weight
+                # when it isn't resident, and the full-head local V output.
+                projection_elements = (
+                    value_width * hidden
+                    + (value_width // tp) * hidden
+                    + local_rows * value_width
+                )
+                if getattr(layer, "w_vc_full", None) is None:
+                    projection_elements += value_width * layer.kv_lora_rank
+                projection_bytes = max(
+                    projection_bytes, projection_elements * projection.element_size()
+                )
     if not prefix_row_bytes or not context_tokens:
         return 0
     parallel = get_parallel()
@@ -75,4 +98,4 @@ def runtime_gather_reserve_bytes(
             native_headroom,
         )
         native_headroom += communication_bytes
-    return row_bytes + prefix_bytes + local_sends + native_headroom
+    return row_bytes + prefix_bytes + local_sends + native_headroom + projection_bytes

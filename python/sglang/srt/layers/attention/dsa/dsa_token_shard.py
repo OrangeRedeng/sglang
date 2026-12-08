@@ -58,6 +58,31 @@ def dsa_token_shard_enabled() -> bool:
     return is_npu() and get_parallel().attn_tp_size > 1
 
 
+def attach_narrow_a2a_weights(attention) -> None:
+    """Replicate the two absorbed MLA projections in global head order."""
+    attention.w_kc_full = attention.w_vc_full = None
+    if not dsa_token_shard_enabled() or not attention.use_dsa:
+        return
+    if any(
+        w is None or w.dtype != torch.bfloat16 for w in (attention.w_kc, attention.w_vc)
+    ):
+        print_info_once("NPU DSA narrow exchange requires BF16 absorbed weights")
+        return
+
+    group = get_parallel().attn_tp_group
+    for name in ("w_kc", "w_vc"):
+        weight = getattr(attention, name)
+        # Keep the loader's transposed K layout for the batched matmul.
+        transposed = not weight.is_contiguous()
+        send = (weight.transpose(1, 2) if transposed else weight).contiguous()
+        full = send.new_empty((send.shape[0] * group.world_size, *send.shape[1:]))
+        group.all_gather_into_tensor(full, send)
+        setattr(attention, name + "_full", full.transpose(1, 2) if transposed else full)
+    print_info_once(
+        "NPU DSA: replicated the absorbed K/V projections for narrow exchange"
+    )
+
+
 # Distinguishes "no plan cached yet" from "cached, and it is None".
 _MISSING = object()
 
