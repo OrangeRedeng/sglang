@@ -806,7 +806,11 @@ class _DeepEPDispatcherImplNormal(_DeepEPDispatcherImplBase):
         if not _is_npu:
             return {}
 
-        dispatch_params = inspect.signature(buffer.dispatch).parameters
+        try:
+            dispatch_params = inspect.signature(buffer.dispatch).parameters
+        except (TypeError, ValueError):
+            # Legacy Ascend bindings can expose a callable without a signature.
+            dispatch_params = {}
         flag_kwargs = {
             "use_fp8": self.use_fp8,
             "use_mxfp4": self.use_mxfp4,
