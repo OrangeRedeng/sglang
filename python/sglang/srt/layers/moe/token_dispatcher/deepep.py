@@ -724,10 +724,6 @@ class _DeepEPDispatcherImplBase:
                 "provides Buffer.low_latency_dispatch_fp4."
             )
 
-        # Handle environment variables
-        if _is_npu:
-            self._update_int8_quant_env()
-
         logger.info_once(
             f"set_deepep_dispatcher_dtype {self.deepep_output_dtype=} "
             f"{self.use_fp8=} {self.use_int8=} "
@@ -744,6 +740,7 @@ class _DeepEPDispatcherImplBase:
                     "Ascend A2/A3 NPU does not support fp8 "
                     "deepep_dispatcher_output_dtype; DeepEP will use int8."
                 )
+                self.deepep_output_dtype = DispatcherOutputDtype.INT8
 
         if _is_npu:
             if self.deepep_output_dtype == DispatcherOutputDtype.NVFP4:
@@ -758,10 +755,6 @@ class _DeepEPDispatcherImplBase:
                 )
                 self.deepep_output_dtype = DispatcherOutputDtype.FP8
             # NVFP4 is supported on GPU, no adjustment needed
-
-    def _update_int8_quant_env(self) -> None:
-        """TODO adapt different quantization schemes for base model and draft model on NPU"""
-        pass
 
     def set_overlap_args(
         self, combine_overlap_args: CombineOverlapArgs, meta_overlap_args: dict
@@ -827,7 +820,9 @@ class _DeepEPDispatcherImplNormal(_DeepEPDispatcherImplBase):
                 quant_mode = "mx_fp4_e2m1"
             elif self.use_mxfp8:
                 quant_mode = "mx_fp8_e4m3"
-            elif self.use_fp8:
+            elif self.deepep_output_dtype == DispatcherOutputDtype.FP8:
+                quant_mode = "pertoken_fp8_e4m3"
+            elif self.deepep_output_dtype == DispatcherOutputDtype.INT8:
                 quant_mode = "int8"
             else:
                 quant_mode = "bf16"
