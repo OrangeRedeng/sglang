@@ -184,11 +184,31 @@ class TestNpuDcpPackedForward(CustomTestCase):
     def test_blocking_hccl_wait_disables_prefetch(self):
         npu = SimpleNamespace(Stream=MagicMock())
         for environment, expected in (
-            ({}, True),
-            ({"TORCH_HCCL_BLOCKING_WAIT": "1"}, False),
-            ({"TORCH_HCCL_BLOCKING_WAIT": "YES"}, False),
-            ({"HCCL_BLOCKING_WAIT": "t"}, False),
-            ({"TORCH_HCCL_BLOCKING_WAIT": "0", "HCCL_BLOCKING_WAIT": "1"}, True),
+            ({}, False),
+            ({"SGLANG_NPU_DCP_PACKED_PREFETCH": "1"}, True),
+            (
+                {
+                    "SGLANG_NPU_DCP_PACKED_PREFETCH": "1",
+                    "TORCH_HCCL_BLOCKING_WAIT": "1",
+                },
+                False,
+            ),
+            (
+                {
+                    "SGLANG_NPU_DCP_PACKED_PREFETCH": "1",
+                    "TORCH_HCCL_BLOCKING_WAIT": "YES",
+                },
+                False,
+            ),
+            ({"SGLANG_NPU_DCP_PACKED_PREFETCH": "1", "HCCL_BLOCKING_WAIT": "t"}, False),
+            (
+                {
+                    "SGLANG_NPU_DCP_PACKED_PREFETCH": "1",
+                    "TORCH_HCCL_BLOCKING_WAIT": "0",
+                    "HCCL_BLOCKING_WAIT": "1",
+                },
+                True,
+            ),
         ):
             with (
                 self.subTest(environment=environment),

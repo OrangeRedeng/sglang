@@ -43,7 +43,11 @@ from sglang.srt.layers.attention.dsa.utils import (
 from sglang.srt.layers.dcp.layout import DcpPackedReadPlan, remap_topk_to_packed
 from sglang.srt.layers.dcp.planner import prepare_decode_context_parallel_metadata
 from sglang.srt.layers.layer_boundary import get_attn_tp_context
-from sglang.srt.layers.moe.utils import is_tbo_enabled
+from sglang.srt.layers.moe.utils import (
+    get_moe_a2a_backend,
+    get_moe_ascend_ops_config,
+    is_tbo_enabled,
+)
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
 from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
@@ -670,7 +674,22 @@ class _DcpGatherPrefetcher:
         if blocking_wait is None:
             blocking_wait = os.getenv("HCCL_BLOCKING_WAIT", "0")
         blocking_wait_enabled = blocking_wait.lower() in ("1", "true", "t", "yes", "y")
-        self.prefetch = not (blocking_wait_enabled or is_tbo_enabled())
+        self.prefetch = (
+            envs.SGLANG_NPU_DCP_PACKED_PREFETCH.get()
+            and not blocking_wait_enabled
+            and not is_tbo_enabled()
+        )
+
+    def _can_prefetch(self) -> bool:
+        if not self.prefetch:
+            return False
+        backend = get_moe_a2a_backend()
+        # Native fused collectives have yet to pass the overlap stress case.
+        return not (
+            backend.runs_persistent_kernel()
+            or backend.is_ascend_fuseep()
+            or (backend.is_ascend_ops() and get_moe_ascend_ops_config().uses_fused_op)
+        )
 
     def _gather_prefix(self, m, metadata, plan, layer_id):
         slot = layer_id % 2
@@ -703,7 +722,7 @@ class _DcpGatherPrefetcher:
         return layer_id, out_nope, out_rope, ready
 
     def prime(self, m, metadata, plan) -> None:
-        if self.prefetch and not metadata.packed_started:
+        if self._can_prefetch() and not metadata.packed_started:
             metadata.packed_pending = self._gather_prefix(m, metadata, plan, m.layer_id)
             metadata.packed_started = True
 
@@ -722,7 +741,7 @@ class _DcpGatherPrefetcher:
         out_rope.record_stream(compute_stream)
         _write_packed_extend_tail(out_nope, out_rope, k_nope, k_pe, plan)
 
-        if self.prefetch:
+        if self._can_prefetch():
             pool = get_token_to_kv_pool()
             k_buffer = getattr(pool, "k_buffer", None)
             next_layer = m.layer_id + 1

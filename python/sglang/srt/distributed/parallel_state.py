@@ -2914,7 +2914,9 @@ def initialize_model_parallel(
 
     parallel = get_parallel()
     global _DCP_PG_PRIORITY
-    _DCP_PG_PRIORITY = parallel.attn_dcp_size > 1
+    _DCP_PG_PRIORITY = (
+        parallel.attn_dcp_size > 1 and envs.SGLANG_NPU_DCP_PACKED_PREFETCH.get()
+    )
     tensor_model_parallel_size = parallel.tp_size
     expert_model_parallel_size = parallel.moe_ep_size
     pipeline_model_parallel_size = parallel.pp_size

@@ -210,9 +210,12 @@ def build_dcp_extend_gather_plan(
         and len(extend_lens) == len(prefix_lens) == 1
         and prefix_lens[0] > 0
     ):
-        return plan_dcp_packed_read(
+        packed = plan_dcp_packed_read(
             prefix_lens[0], extend_lens[0], parallel.dcp_size, interleave_size
         )
+        if not envs.SGLANG_NPU_DCP_PACKED_PREFETCH.get():
+            return packed._replace(chunks=1)
+        return packed
     plan = plan_dcp_extend_gather(
         prefix_lens,
         extend_lens,

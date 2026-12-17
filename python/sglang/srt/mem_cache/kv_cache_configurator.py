@@ -3726,7 +3726,6 @@ class KVCacheConfigurator:
                 ),
                 context_tokens=context_tokens,
                 kv_element_size=self.kv_cache_dtype.itemsize,
-                page_size=get_schedule().page_size,
             )
             slack_gb += gather_bytes / (1 << 30)
             logger.info(
