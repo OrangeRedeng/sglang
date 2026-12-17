@@ -504,6 +504,29 @@ class TestNPUIndexerInt8Cache(CustomTestCase):
                 self.assertEqual(pool.index_k_buffer.shape[-1], key_bytes)
                 self.assertEqual(pool.index_k_scale_buffer.dtype, torch.uint8)
                 self.assertEqual(pool.index_k_scale_buffer.shape[-2:], (2, 2))
+                slots = torch.tensor([1, 127, 128, 255], dtype=torch.int64)
+                expected = torch.arange(16, dtype=torch.uint8).reshape(4, 1, 2, 2)
+                with patch.object(
+                    pool,
+                    "_scatter_cache",
+                    side_effect=lambda cache, loc, values: cache.index_copy_(
+                        0, loc.flatten(), values
+                    ),
+                ):
+                    pool.set_index_k_scale_buffer(
+                        0, slots, expected.view(torch.float8_e8m0fnu)
+                    )
+                    with self.assertRaisesRegex(AssertionError, "1-byte"):
+                        pool.set_index_k_scale_buffer(0, slots, expected.float())
+                plane = pool.get_index_k_scale_buffer(0)
+                self.assertEqual(plane.dtype, torch.float8_e8m0fnu)
+                self.assertEqual(
+                    plane.data_ptr(), pool.index_k_scale_buffer[0].data_ptr()
+                )
+                torch.testing.assert_close(
+                    plane.view(torch.uint8).flatten(0, 1)[slots], expected
+                )
+                self.assertFalse(pool.index_k_scale_buffer[1].any())
 
     def test_empty_input_scale_matches_int8_cache(self):
         """A batch with no tokens still writes its (empty) scale to the pool,
