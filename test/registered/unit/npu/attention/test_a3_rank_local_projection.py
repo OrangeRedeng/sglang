@@ -5,13 +5,21 @@ the local V+O projection must equal the restored-token path where each rank
 applies its TP o_proj and the boundary sums the partials, padded rows must
 be zeroed before the O projection, the local residual slice must match the
 full-batch rows, and the routing padding fast path must zero padded weights
-while retaining valid expert ids. Host checks do not prove native kernels,
-HCCL, graph replay, or model accuracy.
+while retaining valid expert ids. The eligibility, rank-agreement and
+projection-check tests run the shipped source with its imports replaced.
+Host checks do not prove native kernels, HCCL, graph replay, or model accuracy.
 """
 
+import ast
+import hashlib
+import logging
+import operator
 import unittest
+from enum import Enum
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
 
 import torch
 
@@ -21,6 +29,58 @@ from sglang.test.test_utils import CustomTestCase
 register_cpu_ci(est_time=1, suite="base-a-test-cpu")
 
 REPO = Path(__file__).resolve().parents[5]
+ATTENTION = "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
+TOPK = "python/sglang/srt/hardware_backend/npu/moe/topk.py"
+MODEL = "python/sglang/srt/models/deepseek_v2.py"
+
+
+def load_source(relative_path, names, namespace, owner=None):
+    """Compile only the named definitions out of a module that needs an NPU.
+
+    The functions under test are the shipped source; only their imports are
+    replaced by ``namespace``.
+    """
+    body = ast.parse((REPO / relative_path).read_text()).body
+    if owner is not None:
+        body = next(node for node in body if getattr(node, "name", None) == owner).body
+    chosen = [
+        node
+        for node in body
+        if getattr(node, "name", None) in names
+        or (
+            isinstance(node, ast.Assign)
+            and any(getattr(target, "id", None) in names for target in node.targets)
+        )
+    ]
+    found = {
+        node.name for node in chosen if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+    }
+    found |= {
+        target.id
+        for node in chosen
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+    }
+    assert found == set(names), f"{relative_path}: missing {set(names) - found}"
+    module = ast.Module(chosen, type_ignores=[])
+    exec(compile(module, str(REPO / relative_path), "exec"), namespace)
+    return namespace
+
+
+class _MoE:
+    """Stands in for DeepseekV2MoE in the eligibility source."""
+
+    def __init__(self, **attributes):
+        self.__dict__.update(attributes)
+
+
+class _BatchVariant(Enum):
+    ORDINARY = "ordinary"
+    SEQUENCE_PARALLEL = "sequence_parallel"
+
+
+class _TokenAxis:
+    ATTN_TP = "attn_tp"
 
 
 class TestRankLocalProjectionEquivalence(CustomTestCase):
@@ -120,41 +180,287 @@ class TestLocalResidualSlice(CustomTestCase):
             torch.testing.assert_close(normed, full_normed[:local_end])
 
 
-class TestRoutingPaddingFastPath(CustomTestCase):
-    def test_fast_path_zeroes_weights_and_masks_recorder_rows(self):
-        """Valid ids are retained with zero weight; the recorder sees -1."""
-        torch.manual_seed(19)
-        tokens, top_k = 9, 2
-        non_padded = 6
-        topk_weights = torch.rand(tokens, top_k) + 0.1
-        topk_ids = torch.randint(0, 8, (tokens, top_k))
-        routed_ids = topk_ids.clone()
+class TestRankLocalEligibility(CustomTestCase):
+    """Only a layer the rank-local path was designed for may skip the boundary."""
 
-        weights = topk_weights.clone()
-        recorder_ids = routed_ids.clone()
-        # Mirrors the routing padding fast path branch in npu/moe/topk.py.
-        if non_padded < weights.shape[0]:
-            weights[non_padded:].zero_()
-            recorder_ids[non_padded:].fill_(-1)
-
-        self.assertTrue(torch.all(weights[non_padded:] == 0))
-        torch.testing.assert_close(weights[:non_padded], topk_weights[:non_padded])
-        self.assertTrue(torch.equal(topk_ids, routed_ids))  # ids untouched
-        self.assertTrue(torch.all(recorder_ids[non_padded:] == -1))
-        self.assertTrue(
-            torch.equal(recorder_ids[:non_padded], routed_ids[:non_padded])
+    def setUp(self):
+        self.state = SimpleNamespace(
+            agreed=True,
+            lora=False,
+            variant=_BatchVariant.ORDINARY,
+            sharded={_TokenAxis.ATTN_TP},
+            plan=SimpleNamespace(rows=10, num_tokens_pad=12),
+            pending=None,
+            residual_rows=12,
+        )
+        state = self.state
+        self.ns = load_source(
+            MODEL,
+            ("_a3_rank_local_layer_supported", "_a3_local_projection_plan"),
+            {
+                "torch": torch,
+                "DeepseekV2MoE": _MoE,
+                "BatchVariant": _BatchVariant,
+                "TokenAxis": _TokenAxis,
+                "get_lora": lambda: SimpleNamespace(enable_lora=state.lora),
+                "get_dsa_token_shard_plan": lambda forward_batch: state.plan,
+                "residual_batch": SimpleNamespace(
+                    stream_of=lambda forward_batch: SimpleNamespace(
+                        pending=state.pending,
+                        residual=torch.zeros(state.residual_rows, 4),
+                    )
+                ),
+                "a3_rank_local_agreed": lambda: state.agreed,
+            },
+            owner="DeepseekV2DecoderLayer",
         )
 
-    def test_fast_path_source_gates_on_ascend_ops_backend(self):
-        """The fast path must stay gated on the native ascend_ops dispatcher."""
-        source = (
-            REPO
-            / "python/sglang/srt/hardware_backend/npu/moe/topk.py"
-        ).read_text()
+    def plan(self, **overrides):
+        layer = SimpleNamespace(
+            config=SimpleNamespace(model_type="glm_moe_dsa"),
+            self_attn=SimpleNamespace(use_dsa=True),
+            is_nextn=False,
+            mlp=_MoE(
+                is_hash=False,
+                topk=SimpleNamespace(topk_config=SimpleNamespace(scoring_func="sigmoid")),
+                _shared_expert_tp1=True,
+                num_fused_shared_experts=0,
+            ),
+            ffn_boundary=SimpleNamespace(
+                plan=SimpleNamespace(
+                    path_for=lambda forward_batch: SimpleNamespace(
+                        entry=SimpleNamespace(
+                            input_rows=SimpleNamespace(sharded=self.state.sharded)
+                        )
+                    ),
+                    variant_for=lambda forward_batch: self.state.variant,
+                ),
+                fusions=None,
+            ),
+        )
+        supported = self.ns["_a3_rank_local_layer_supported"]
+        layer._a3_rank_local_layer_supported = lambda: supported(layer)
+        for path, value in overrides.items():
+            holder, _, attribute = path.rpartition(".")
+            target = operator.attrgetter(holder)(layer) if holder else layer
+            setattr(target, attribute, value)
+        return self.ns["_a3_local_projection_plan"](layer, None)
+
+    def test_supported_layer_keeps_its_rows_local(self):
+        self.assertIs(self.plan(), self.state.plan)
+
+    def test_unsupported_layers_keep_the_ordinary_boundary(self):
+        cases = {
+            "another model": {"config.model_type": "deepseek_v3"},
+            "non-DSA attention": {"self_attn.use_dsa": False},
+            "MTP draft layer": {"is_nextn": True},
+            "dense MLP": {"mlp": object()},
+            "hash routing": {"mlp.is_hash": True},
+            "softmax scoring": {"mlp.topk.topk_config.scoring_func": "softmax"},
+            "TP-sharded shared expert": {"mlp._shared_expert_tp1": False},
+            "fused shared experts": {"mlp.num_fused_shared_experts": 1},
+            "fused boundary kernels": {"ffn_boundary.fusions": object()},
+        }
+        for name, overrides in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.plan(**overrides))
+
+    def test_lora_and_non_ordinary_batches_keep_the_ordinary_boundary(self):
+        self.assertIs(self.plan(), self.state.plan)
+        self.state.lora = True
+        self.assertIsNone(self.plan())
+        self.state.lora = False
+        self.state.variant = _BatchVariant.SEQUENCE_PARALLEL
+        self.assertIsNone(self.plan())
+
+    def test_the_path_needs_the_rank_agreement(self):
+        self.state.agreed = False
+        self.assertIsNone(self.plan())
+
+    def test_batch_dependent_conditions(self):
+        self.assertIs(self.plan(), self.state.plan)
+        # An FFN entry that expects the gathered batch cannot take local rows.
+        self.state.sharded = set()
+        self.assertIsNone(self.plan())
+        self.state.sharded = {_TokenAxis.ATTN_TP}
+        self.state.plan = None
+        self.assertIsNone(self.plan())
+        self.state.plan = SimpleNamespace(rows=10, num_tokens_pad=12)
+        self.state.pending = object()
+        self.assertIsNone(self.plan())
+        self.state.pending = None
+        # Already-local rows, or the padded full batch this rank slices itself.
+        for rows in (10, 12):
+            self.state.residual_rows = rows
+            self.assertIs(self.plan(), self.state.plan)
+        self.state.residual_rows = 11
+        self.assertIsNone(self.plan())
+
+
+class TestRankAgreement(CustomTestCase):
+    """The local path stays off until every attention-TP rank agrees."""
+
+    def setUp(self):
+        self.group = SimpleNamespace(world_size=0, codes=[], submitted=[])
+        self.group.all_gather_into_tensor = self._gather
+        self.ns = load_source(
+            ATTENTION,
+            (
+                "_A3_RANK_LOCAL_AGREED",
+                "_RANK_LOCAL_DEVICE",
+                "a3_rank_local_agreed",
+                "a3_rank_local_layer_facts",
+                "a3_rank_local_signature",
+                "agree_a3_rank_local_eligibility",
+            ),
+            {
+                "hashlib": hashlib,
+                "torch": torch,
+                "logger": logging.getLogger("rank-agreement-test"),
+                "get_parallel": lambda: SimpleNamespace(attn_tp_group=self.group),
+                "a3_local_output_weight": lambda attention: attention.weight,
+            },
+        )
+        self.ns["_RANK_LOCAL_DEVICE"] = "cpu"
+        self.agree = self.ns["agree_a3_rank_local_eligibility"]
+        self.agreed = self.ns["a3_rank_local_agreed"]
+        self.facts = self.ns["a3_rank_local_layer_facts"]
+        self.signature = self.ns["a3_rank_local_signature"]
+
+    def _gather(self, output, mine):
+        self.group.submitted.append(int(mine.item()))
+        output.copy_(torch.tensor(self.group.codes, dtype=torch.int64))
+
+    @staticmethod
+    def model(weight=True):
+        def decoder():
+            attention = SimpleNamespace(
+                weight=object() if weight else None,
+                attn_mqa_for_dsa_token_shard=object(),
+                w_kc_full=object(),
+                w_vc_full=object(),
+            )
+            return SimpleNamespace(
+                self_attn=attention,
+                ffn_boundary=SimpleNamespace(fusions=None),
+                _a3_rank_local_layer_supported=lambda: True,
+            )
+
+        return SimpleNamespace(layers=[decoder(), decoder()])
+
+    def digest_of(self, model):
+        return self.signature([self.facts(decoder) for decoder in model.layers])
+
+    def test_the_path_is_off_until_the_ranks_have_agreed(self):
+        self.assertFalse(self.agreed())
+
+    def test_identical_ranks_agree_on_the_layer_set(self):
+        model = self.model()
+        digest = self.digest_of(model)
+        self.group.world_size = 4
+        self.group.codes = [digest] * 4
+        self.assertTrue(self.agree(model))
+        self.assertTrue(self.agreed())
+        self.assertEqual(self.group.submitted, [digest])
+
+    def test_one_differing_rank_disables_the_path_on_every_rank(self):
+        model = self.model()
+        digest = self.digest_of(model)
+        self.group.world_size = 4
+        self.group.codes = [digest, digest, digest + 1, digest]
+        # Every rank gathers the same list, so every rank decides the same.
+        self.assertEqual([self.agree(model) for _ in range(4)], [False] * 4)
+        self.assertFalse(self.agreed())
+
+    def test_a_layer_only_one_rank_can_project_changes_the_digest(self):
+        digest = self.digest_of(self.model())
+        self.assertNotEqual(digest, self.digest_of(self.model(weight=False)))
+        self.assertEqual(digest, self.digest_of(self.model()))
+        self.assertTrue(0 <= digest < 2**63)
+
+    def test_a_model_without_layers_never_collects(self):
+        self.group.world_size = 4
+        self.assertFalse(self.agree(SimpleNamespace()))
+        self.assertEqual(self.group.submitted, [])
+        self.assertFalse(self.agreed())
+
+
+class TestLocalProjectionChecks(CustomTestCase):
+    """The shipped projection refuses a geometry it cannot account for."""
+
+    def setUp(self):
+        self.group = SimpleNamespace(world_size=4)
+        self.group.all_gather_into_tensor = lambda output, mine: output.copy_(
+            mine.repeat(4, 1)
+        )
+        self.ns = load_source(
+            ATTENTION,
+            ("RankLocalDsaOutput", "_a3_alloc_o", "_project_local_dsa_rows"),
+            {
+                "torch": torch,
+                "NamedTuple": NamedTuple,
+                "get_parallel": lambda: SimpleNamespace(attn_tp_group=self.group),
+                "a3_local_output_weight": lambda m: m.o_proj.weight,
+                "print_info_once": lambda *args, **kwargs: None,
+            },
+        )
+        torch.manual_seed(23)
+        self.m = SimpleNamespace(
+            o_proj=SimpleNamespace(
+                output_size=32, weight=torch.randn(32, 16, dtype=torch.bfloat16)
+            ),
+            num_local_heads=2,
+            v_head_dim=8,
+        )
+        self.plan = SimpleNamespace(rows=5, local_start=0, local_end=3)
+        self.project = self.ns["_project_local_dsa_rows"]
+
+    def test_local_rows_project_through_every_ranks_heads(self):
+        # Every rank's two heads for five rows, already narrowed to v_head_dim.
+        values = torch.randn(5, 2 * 4, 8, dtype=torch.bfloat16)
+        output = self.project(self.m, values, self.plan).hidden_states
+        self.assertEqual(tuple(output.shape), (5, 32))
+        o_weight = self.m.o_proj.weight.t().repeat(4, 1)
+        expected = values.reshape(5, 64).clone()
+        expected[3:].zero_()
+        torch.testing.assert_close(output, expected @ o_weight)
+        self.assertTrue(torch.all(output[3:] == 0))
+
+    def test_unexpected_width_is_an_error_not_a_wrong_result(self):
+        values = torch.randn(5, 3 * 16, dtype=torch.bfloat16)  # three ranks' blocks
+        with self.assertRaisesRegex(RuntimeError, "expected width 64"):
+            self.project(self.m, values, self.plan)
+
+    def test_other_dtypes_fall_back_to_the_ordinary_boundary(self):
+        values = torch.randn(5, 8, 16, dtype=torch.float16)
+        self.assertIsNone(self.project(self.m, values, self.plan))
+
+
+class TestRoutingPaddingFastPath(CustomTestCase):
+    def test_slice_zeroing_matches_mask_zeroing(self):
+        """The opt-in slice must zero exactly the rows the generic mask does."""
+        torch.manual_seed(19)
+        for tokens, top_k in product((9, 16), (2, 8)):
+            weights = torch.rand(tokens, top_k) + 0.1
+            for non_padded in range(tokens + 1):
+                with self.subTest(tokens=tokens, top_k=top_k, non_padded=non_padded):
+                    expected = weights.clone()
+                    rows = torch.arange(tokens)
+                    expected.masked_fill_((rows >= non_padded)[:, None], 0.0)
+                    actual = weights.clone()
+                    actual[non_padded:].zero_()
+                    self.assertTrue(torch.equal(actual, expected))
+
+    def test_fast_path_keeps_the_recorder_contract(self):
+        """The recorder keeps its single, unconditional call site."""
+        source = (REPO / TOPK).read_text()
         self.assertIn("SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH", source)
-        self.assertIn('moe_a2a_backend == "ascend_ops"', source)
-        # The generic masking path must remain the default after the branch.
-        self.assertIn("_zero_topk_weights_padded_region", source)
+        self.assertIn("get_moe_a2a_backend().is_ascend_ops()", source)
+        self.assertEqual(source.count("on_select_experts("), 1)
+        self.assertNotIn("needs_selection_ids", source)
+        self.assertNotIn("get_exec().moe.moe_a2a_backend", source)
+        # The generic masking path remains the default.
+        self.assertIn("_zero_topk_weights_padded_region(topk_weights", source)
 
 
 if __name__ == "__main__":

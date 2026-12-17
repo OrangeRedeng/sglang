@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING, Optional
 import torch
 from sgl_kernel_npu.operators.moe import moe_gating_top_k
 
-import sglang.srt.runtime_context as runtime_context
 from sglang.srt.environ import envs
 from sglang.srt.eplb.expert_distribution import get_global_expert_distribution_recorder
 from sglang.srt.eplb.expert_location_dispatch import (
@@ -12,7 +11,6 @@ from sglang.srt.eplb.expert_location_dispatch import (
 )
 from sglang.srt.layers.moe.topk import (
     StandardTopKOutput,
-    _padded_row_mask,
     _zero_topk_weights_padded_region,
     apply_routing_simulation,
     capture_routed_experts_if_allowed,
@@ -22,8 +20,28 @@ from sglang.srt.layers.moe.topk import (
     routing_simulation_enabled,
     select_experts,
 )
-from sglang.srt.layers.moe.utils import has_per_rank_fused_shared_slots
+from sglang.srt.layers.moe.utils import (
+    get_moe_a2a_backend,
+    has_per_rank_fused_shared_slots,
+)
 from sglang.srt.utils import print_info_once
+
+_PADDING_FAST_PATH = None
+
+
+def _padding_fast_path() -> bool:
+    """Opt-in slice zeroing of padded routing weights for ascend_ops MegaMoE."""
+    global _PADDING_FAST_PATH
+    if _PADDING_FAST_PATH is None:
+        _PADDING_FAST_PATH = bool(
+            envs.SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH.get()
+        )
+        if _PADDING_FAST_PATH:
+            print_info_once(
+                "NPU MegaMoE: zeroing padded routing weights by slice "
+                "(routing padding fast path)"
+            )
+    return _PADDING_FAST_PATH and get_moe_a2a_backend().is_ascend_ops()
 
 if TYPE_CHECKING:
     from sglang.srt.eplb.expert_location_dispatch import ExpertLocationDispatchInfo
@@ -220,31 +238,17 @@ def _finalize_topk_npu(
         topk_ids = routed_ids
     # NPU dispatch retains valid IDs; duplicating a padded row's routes onto
     # expert zero can exceed per-expert capacity in fused dispatch backends.
-    if envs.SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH.get() and (
-        runtime_context.get_exec().moe.moe_a2a_backend == "ascend_ops"
+    if (
+        _padding_fast_path()
+        and isinstance(num_token_non_padded, int)
+        and 0 <= num_token_non_padded <= topk_weights.shape[0]
     ):
-        # The native MegaMoE dispatcher tolerates valid expert ids carrying
-        # zero weight on padded rows: zero the weights in place and skip the
-        # separate padded-row masking and recorder kernels.
-        recorder = get_global_expert_distribution_recorder()
-        recording = recorder.needs_selection_ids()
-        recorder_ids = routed_ids
-        if isinstance(num_token_non_padded, int):
-            if num_token_non_padded < topk_weights.shape[0]:
-                topk_weights[num_token_non_padded:].zero_()
-                if recording:
-                    recorder_ids = routed_ids.clone()
-                    recorder_ids[num_token_non_padded:].fill_(-1)
-        elif num_token_non_padded is not None:
-            mask = _padded_row_mask(topk_weights, num_token_non_padded)[:, None]
-            topk_weights.masked_fill_(mask, 0)
-            if recording:
-                recorder_ids = routed_ids.masked_fill(mask, -1)
-        if recording:
-            recorder.on_select_experts(topk_ids=recorder_ids)
-        print_info_once("NPU MegaMoE: using the routing padding fast path")
-        return StandardTopKOutput(topk_weights, topk_ids, router_logits)
-    _zero_topk_weights_padded_region(topk_weights, num_token_non_padded)
+        # Opt-in: the same result as the padded-region masking below (every
+        # weight on a padded row is zero, expert ids untouched) without
+        # building a row mask. The recorder path is deliberately unchanged.
+        topk_weights[num_token_non_padded:].zero_()
+    else:
+        _zero_topk_weights_padded_region(topk_weights, num_token_non_padded)
     recorder_ids = routed_ids
     if num_token_non_padded is not None:
         rows = torch.arange(topk_ids.shape[0], device=topk_ids.device)

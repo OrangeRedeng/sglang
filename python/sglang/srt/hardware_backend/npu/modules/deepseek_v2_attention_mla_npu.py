@@ -1,4 +1,6 @@
 import os
+import hashlib
+import logging
 from dataclasses import fields
 from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple
 
@@ -449,6 +451,77 @@ def a3_local_output_weight(m):
     return weight
 
 
+_A3_RANK_LOCAL_AGREED = None
+_RANK_LOCAL_DEVICE = "npu"
+logger = logging.getLogger(__name__)
+
+
+def a3_rank_local_agreed() -> bool:
+    """Whether every attention-TP rank agreed on the rank-local layer set.
+
+    False until ``agree_a3_rank_local_eligibility`` passed at load time, so
+    the path cannot run on a rank whose peers classify the layers differently.
+    """
+    return _A3_RANK_LOCAL_AGREED is True
+
+
+def a3_rank_local_layer_facts(decoder) -> tuple:
+    """The inputs to one layer's rank-local decision, compared across ranks."""
+    attention = decoder.self_attn
+    return (
+        bool(decoder._a3_rank_local_layer_supported()),
+        a3_local_output_weight(attention) is not None,
+        getattr(attention, "attn_mqa_for_dsa_token_shard", None) is not None,
+        getattr(attention, "w_kc_full", None) is not None,
+        getattr(attention, "w_vc_full", None) is not None,
+        getattr(decoder.ffn_boundary, "fusions", None) is None,
+    )
+
+
+def a3_rank_local_signature(facts) -> int:
+    """A stable digest of the layer facts that fits a signed 64-bit collective."""
+    return int.from_bytes(hashlib.sha256(repr(facts).encode()).digest()[:7], "big")
+
+
+def agree_a3_rank_local_eligibility(model) -> bool:
+    """Enable the rank-local path only if all attention-TP ranks agree.
+
+    A rank that keeps its rows local skips the attention-TP boundary, while a
+    rank that falls back reduces there. Issued together, the two sequences
+    hang the group. The per-layer decision reads device-side weight state, so
+    each rank digests its own layer facts and the group compares them once at
+    load time. Every rank sees the same gathered digests, so on disagreement
+    the path is disabled on all of them and nowhere else.
+    """
+    global _A3_RANK_LOCAL_AGREED
+    layers = getattr(model, "layers", None)
+    group = get_parallel().attn_tp_group
+    if layers is None:
+        _A3_RANK_LOCAL_AGREED = False
+        return False
+    signature = a3_rank_local_signature(
+        [a3_rank_local_layer_facts(decoder) for decoder in layers]
+    )
+    mine = torch.tensor([signature], dtype=torch.int64, device=_RANK_LOCAL_DEVICE)
+    gathered = torch.empty(
+        (group.world_size,), dtype=torch.int64, device=_RANK_LOCAL_DEVICE
+    )
+    group.all_gather_into_tensor(gathered, mine)
+    digests = gathered.tolist()
+    _A3_RANK_LOCAL_AGREED = len(set(digests)) == 1
+    if not _A3_RANK_LOCAL_AGREED:
+        positions = {}
+        for position, digest in enumerate(digests):
+            positions.setdefault(digest, []).append(position)
+        logger.error(
+            "A3 rank-local DSA is disabled: attention-TP ranks disagree on the "
+            "eligible layer set (digest -> positions %s). Every rank keeps the "
+            "ordinary attention-TP boundary.",
+            positions,
+        )
+    return _A3_RANK_LOCAL_AGREED
+
+
 def _a3_alloc_o(weight, group):
     """Replicate the TP-sharded O projection into full-head row-major order."""
     shard = weight.t().contiguous()
@@ -473,16 +546,28 @@ def prepare_a3_resident_o(model, layers: int) -> None:
         or parallel.moe_ep_group.ranks != parallel.attn_tp_group.ranks
         or not envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
         or not envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
-        or runtime_context.get_exec().moe.moe_a2a_backend != "ascend_ops"
+        or not a3_rank_local_agreed()
     ):
+        return
+    from sglang.srt.layers.moe.utils import get_moe_a2a_backend
+
+    if not get_moe_a2a_backend().is_ascend_ops():
         return
     group = parallel.attn_tp_group
     for decoder in model.layers:
         if not getattr(decoder, "is_layer_sparse", False):
             continue
-        if not getattr(decoder.mlp, "_shared_expert_tp1", False):
+        if not decoder._a3_rank_local_layer_supported():
             continue
         attention = decoder.self_attn
+        # Only a layer that can take the narrow query exchange ever reaches the
+        # local O projection; resident weights for any other layer would only
+        # spend HBM and use up the layer budget.
+        if (
+            getattr(attention, "attn_mqa_for_dsa_token_shard", None) is None
+            or getattr(attention, "w_vc_full", None) is None
+        ):
+            continue
         weight = a3_local_output_weight(attention)
         if weight is None:
             continue
@@ -507,19 +592,32 @@ def _project_local_dsa_rows(m, values, plan):
     the untouched memory can be NaN.
     """
     weight = a3_local_output_weight(m)
-    if weight is None:
+    if weight is None or values.dtype != torch.bfloat16:
         return None
 
     group = get_parallel().attn_tp_group
     values = values.reshape(plan.rows, -1)
-    valid_rows = max(0, plan.local_end - plan.local_start)
-    if valid_rows < plan.rows:
-        values = values.clone()
-        values[valid_rows:].zero_()
+    # Checked, not assumed: a width other than every rank's head blocks means
+    # the narrow exchange or a replicated weight disagrees with the plan, and
+    # the projection would be silently wrong on every rank. The check follows
+    # the weight gather so every rank issues the same collective first.
+    width = m.num_local_heads * group.world_size * m.v_head_dim
     o_weight = getattr(m, "_a3_resident_o", None)
     if o_weight is None:
         o_weight, shard = _a3_alloc_o(weight, group)
         group.all_gather_into_tensor(o_weight, shard)
+    if values.shape[1] != width or o_weight.shape != (width, m.o_proj.output_size):
+        raise RuntimeError(
+            "A3 rank-local O projection got values "
+            f"{tuple(values.shape)} and weight {tuple(o_weight.shape)} for "
+            f"{plan.rows} rows; expected width {width} ({m.num_local_heads} "
+            f"local heads x {group.world_size} ranks x {m.v_head_dim}) and "
+            f"output width {m.o_proj.output_size}"
+        )
+    valid_rows = max(0, plan.local_end - plan.local_start)
+    if valid_rows < plan.rows:
+        values = values.clone()
+        values[valid_rows:].zero_()
     output = values @ o_weight
     print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
     return RankLocalDsaOutput(output)

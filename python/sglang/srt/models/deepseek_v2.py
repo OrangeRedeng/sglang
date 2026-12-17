@@ -277,6 +277,7 @@ if _is_cuda:
 elif _is_npu:
     from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
         RankLocalDsaOutput,
+        a3_rank_local_agreed,
         forward_dsa_core_npu,
         forward_dsa_prepare_npu,
         forward_mha_core_npu,
@@ -3299,13 +3300,47 @@ class DeepseekV2DecoderLayer(nn.Module):
             and layer_id % config.moe_layer_freq == 0
         )
 
+    def _a3_rank_local_layer_supported(self) -> bool:
+        """Batch-independent eligibility of this layer for the A3 rank-local path.
+
+        The path keeps this rank's token rows through attention and hands them
+        to the MoE through the attention-TP-sliced FFN entry. It was designed
+        for a GLM MoE DSA layer with sigmoid routing, a replicated shared
+        expert and no fused shared experts; every other layer keeps the
+        ordinary attention-to-FFN boundary.
+        """
+        mlp = self.mlp
+        return (
+            getattr(self.config, "model_type", None) == "glm_moe_dsa"
+            and self.self_attn.use_dsa
+            and not self.is_nextn
+            and isinstance(mlp, DeepseekV2MoE)
+            and not mlp.is_hash
+            and mlp.topk.topk_config.scoring_func == "sigmoid"
+            and mlp._shared_expert_tp1
+            and not mlp.num_fused_shared_experts
+        )
+
     def _a3_local_projection_plan(self, forward_batch):
         """Eligibility for keeping this rank's attention output rows local.
 
-        The FFN boundary entry must already accept an attention-TP-sliced MoE
-        input, the residual stream must carry the current batch, and the
-        token-shard plan must describe this rank's slice.
+        Static layer support and the load-time rank agreement come first: a
+        rank may skip the attention-TP boundary only when every rank in the
+        group skips it on the same layer. LoRA, non-ordinary batch variants and
+        fused boundary kernels assume the ordinary boundary. The FFN entry
+        must already accept an attention-TP-sliced MoE input, the residual
+        stream must carry the current batch, and the token-shard plan must
+        describe this rank's slice.
         """
+        if not a3_rank_local_agreed() or not self._a3_rank_local_layer_supported():
+            return None
+        if (
+            get_lora().enable_lora
+            or self.ffn_boundary.plan.variant_for(forward_batch)
+            is not BatchVariant.ORDINARY
+            or self.ffn_boundary.fusions is not None
+        ):
+            return None
         plan = get_dsa_token_shard_plan(forward_batch)
         if plan is None:
             return None
