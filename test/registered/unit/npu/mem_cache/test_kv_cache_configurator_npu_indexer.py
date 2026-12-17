@@ -15,6 +15,7 @@ from sglang.srt.layers.attention.dsa.dsa_npu_indexer import (
 from sglang.srt.mem_cache import kv_cache_configurator as kcc
 from sglang.srt.mem_cache.kv_cache_dtype import (
     QUANT_MODE_MXFP8,
+    QUANT_MODE_TOKEN_FP8,
     QUANT_MODE_TOKEN_INT8,
     resolve_indexer_quant_mode,
 )
@@ -478,8 +479,31 @@ class TestNPUIndexerInt8Cache(CustomTestCase):
         )
         with self.assertRaises(ValueError):
             resolve_indexer_quant_mode("int8", torch.float8_e4m3fn)
-        with self.assertRaises(ValueError):
-            resolve_indexer_quant_mode("fp8_e4m3", torch.bfloat16)
+        # An explicit v2 recipe may quantize the indexer cache over a BF16
+        # main store (arch35; enforced at argument-resolution time).
+        self.assertEqual(
+            resolve_indexer_quant_mode("fp8_e4m3", torch.bfloat16),
+            QUANT_MODE_TOKEN_FP8,
+        )
+        with self.assertRaisesRegex(ValueError, "requires BF16 or FP8 main KV"):
+            resolve_indexer_quant_mode("mxfp8", torch.int8)
+
+    def test_bf16_main_with_block_quantized_indexer(self):
+        from sglang.srt.mem_cache.kv_cache_dtype import QUANT_MODE_MXFP4
+
+        for mode, key_bytes, storage_dtype in (
+            (QUANT_MODE_MXFP8, 128, torch.float8_e4m3fn),
+            (QUANT_MODE_MXFP4, 64, torch.uint8),
+        ):
+            if mode == QUANT_MODE_MXFP4 and not hasattr(torch, "float4_e2m1fn_x2"):
+                continue
+            with self.subTest(mode=mode):
+                pool = self._build_pool(torch.bfloat16, indexer_quant_mode=mode)
+                self.assertEqual(pool.dtype, torch.bfloat16)
+                self.assertEqual(pool.index_k_buffer.dtype, storage_dtype)
+                self.assertEqual(pool.index_k_buffer.shape[-1], key_bytes)
+                self.assertEqual(pool.index_k_scale_buffer.dtype, torch.uint8)
+                self.assertEqual(pool.index_k_scale_buffer.shape[-2:], (2, 2))
 
     def test_empty_input_scale_matches_int8_cache(self):
         """A batch with no tokens still writes its (empty) scale to the pool,

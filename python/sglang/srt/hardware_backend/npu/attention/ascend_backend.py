@@ -485,9 +485,7 @@ class AscendAttnBackend(AttentionBackend):
             self.use_mla
             and getattr(model_runner.token_to_kv_pool, "index_k_scale_buffer", None)
             is not None
-            and getattr(
-                model_runner.token_to_kv_pool, "indexer_quant_mode", None
-            )
+            and getattr(model_runner.token_to_kv_pool, "indexer_quant_mode", None)
             in (QUANT_MODE_TOKEN_FP8, QUANT_MODE_MXFP8, QUANT_MODE_MXFP4)
         )
         if self.quant_indexer_enabled:
@@ -905,13 +903,16 @@ class AscendAttnBackend(AttentionBackend):
             and forward_batch.attn_cp_metadata is not None
         ):
             return
-        base_q = self.forward_metadata.actual_seq_lengths_q
+        fm = self.forward_metadata
+        if fm.seq_lens_cpu_int is None:
+            # The indexer derives lengths inline when the batch has no CPU mirror.
+            return
+        base_q = fm.actual_seq_lengths_q
         if base_q is None:  # plain extend: cumsum of per-seq q lengths
             base_q = forward_batch.extend_seq_lens.int().cumsum(0)
         # NPU cumsum upcasts int32 -> int64; the op requires int32
         # cu_seqlens_q.
         base_q = base_q.to(torch.int32)
-        fm = self.forward_metadata
         fm.quant_indexer_cu_seqlens_q = torch.cat([base_q.new_zeros(1), base_q])
         fm.quant_indexer_seqused_k = fm.seq_lens_cpu_int.to(
             self.device, dtype=torch.int32
