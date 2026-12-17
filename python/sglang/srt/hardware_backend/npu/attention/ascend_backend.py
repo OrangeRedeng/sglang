@@ -71,6 +71,11 @@ from sglang.srt.layers.dcp.comm import all_gather_kv_cache_for_dcp
 from sglang.srt.layers.dcp.layout import get_dcp_chain_spec_lens, get_dcp_lens
 from sglang.srt.layers.radix_attention import AttentionType
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
+from sglang.srt.mem_cache.kv_cache_dtype import (
+    QUANT_MODE_MXFP4,
+    QUANT_MODE_MXFP8,
+    QUANT_MODE_TOKEN_FP8,
+)
 from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
 from sglang.srt.model_executor.cuda_graph_config import Backend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -471,13 +476,19 @@ class AscendAttnBackend(AttentionBackend):
                 in model_runner.model_config.hf_config.architectures
             ):
                 self.use_native_sdpa = True
-        # DSA quantized indexer (quant_lightning_indexer v2, quant_mode 3 /
-        # MXFP8) constants, used to pre-plan the per-batch metadata in
-        # init_forward_metadata.
+        # DSA quantized indexer (quant_lightning_indexer v2) constants, used
+        # to pre-plan the per-batch metadata in init_forward_metadata. The
+        # pre-plan only serves the v2 op (quant modes 1/3/5); the INT8 recipe
+        # (mode 0) runs the self-contained v1 npu_quant_lightning_indexer op,
+        # which reads none of this metadata, so keep it disabled there.
         self.quant_indexer_enabled = (
             self.use_mla
             and getattr(model_runner.token_to_kv_pool, "index_k_scale_buffer", None)
             is not None
+            and getattr(
+                model_runner.token_to_kv_pool, "indexer_quant_mode", None
+            )
+            in (QUANT_MODE_TOKEN_FP8, QUANT_MODE_MXFP8, QUANT_MODE_MXFP4)
         )
         if self.quant_indexer_enabled:
             from sglang.srt.configs.model_config import (
@@ -490,10 +501,18 @@ class AscendAttnBackend(AttentionBackend):
             self.quant_indexer_n_heads = get_dsa_index_n_heads(hf_config)
             self.quant_indexer_topk = get_dsa_index_topk(hf_config)
             self.quant_indexer_head_dim = get_dsa_index_head_dim(hf_config)
+            # quant_lightning_indexer (v2) quant_mode of the indexer cache
+            # (1 = token-wise FP8 + FP32 scale, 3 = block-32 MXFP8 + E8M0,
+            # 5 = block-32 MXFP4 + E8M0), picked at pool-build time from
+            # --indexer-kv-cache-dtype.
+            self.quant_indexer_quant_mode = getattr(
+                model_runner.token_to_kv_pool, "indexer_quant_mode", QUANT_MODE_MXFP8
+            )
         else:
             self.quant_indexer_n_heads = None
             self.quant_indexer_topk = None
             self.quant_indexer_head_dim = None
+            self.quant_indexer_quant_mode = QUANT_MODE_MXFP8
         self.native_attn = AscendTorchNativeAttnBackend()
         self.graph_metadata = {}
         # Pool refs — captured at construction so they survive deletion of the
@@ -877,8 +896,9 @@ class AscendAttnBackend(AttentionBackend):
         # forward batch; every DSA indexer layer of this step reads it from
         # forward_metadata instead of calling the metadata op per layer.
         # CP prefill takes the legacy op path in the indexer and never calls
-        # quant_lightning_indexer, so it is skipped here.
-        if not self.quant_indexer_enabled:
+        # quant_lightning_indexer, so it is skipped here. getattr: tests may
+        # build the backend via __new__ without running __init__.
+        if not getattr(self, "quant_indexer_enabled", False):
             return
         if (
             forward_batch.forward_mode.is_extend()
@@ -902,7 +922,7 @@ class AscendAttnBackend(AttentionBackend):
                 1,
                 self.quant_indexer_head_dim,
                 self.quant_indexer_topk,
-                3,  # QUANT_MODE_MXFP8
+                self.quant_indexer_quant_mode,
                 cu_seqlens_q=fm.quant_indexer_cu_seqlens_q,
                 seqused_k=fm.quant_indexer_seqused_k,
                 batch_size=int(fm.quant_indexer_seqused_k.numel()),

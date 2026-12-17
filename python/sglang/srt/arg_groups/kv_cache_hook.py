@@ -451,11 +451,12 @@ def handle_kv4_compatibility(server_args: Any) -> None:
 
 
 def handle_indexer_kv_cache_compatibility(server_args: Any) -> None:
-    """Check the DSA lightning-indexer INT8 cache recipe.
+    """Check the DSA lightning-indexer quantization recipes (INT8 / v2).
 
-    npu_quant_lightning_indexer is a CANN op, so an explicitly requested
-    indexer recipe only makes sense on Ascend NPU and on a model that
-    actually has a DSA lightning indexer. The recipe itself is resolved
+    Both the INT8 recipe (v1 npu_quant_lightning_indexer) and the
+    quant_lightning_indexer (v2) recipes are CANN ops, so an explicitly
+    requested indexer recipe only makes sense on Ascend NPU and on a model
+    that actually has a DSA lightning indexer. The recipe itself is resolved
     against the resolved KV cache dtype later, at pool-build time.
     """
     cfg = resolving_view(server_args)
@@ -466,7 +467,7 @@ def handle_indexer_kv_cache_compatibility(server_args: Any) -> None:
     if not get_platform().is_npu:
         raise RuntimeError(
             "--indexer-kv-cache-dtype is only supported on Ascend NPU "
-            "(npu_quant_lightning_indexer is a CANN op)."
+            "(the quantized lightning indexer is a CANN op)."
         )
 
     if getattr(model_config_of(server_args), "index_head_dim", None) is None:
