@@ -993,6 +993,15 @@ class DeepseekV2WeightLoaderMixin:
             if narrow_dsa:
                 prepare_dsa_token_shard_weights(self_attn)
 
+        if narrow_dsa and envs.SGLANG_NPU_A3_MEGAMOE_RESIDENT_O_LAYERS.get():
+            from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
+                prepare_a3_resident_o,
+            )
+
+            prepare_a3_resident_o(
+                self.model, envs.SGLANG_NPU_A3_MEGAMOE_RESIDENT_O_LAYERS.get()
+            )
+
     @classmethod
     def generate_weight_name_filter(cls, logical_experts_map: Dict[int, List[int]]):
         """

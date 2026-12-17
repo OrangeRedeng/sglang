@@ -75,7 +75,11 @@ from sglang.srt.layers.activation import SiluAndMul
 from sglang.srt.layers.amx_utils import PackWeightMethod
 from sglang.srt.layers.attention.dsa.dsa_fp4_indexer import dsa_indexer_cls
 from sglang.srt.layers.attention.dsa.dsa_indexer_kpool import IndexerKPool
-from sglang.srt.layers.attention.dsa.dsa_token_shard import dsa_token_shard_enabled
+from sglang.srt.layers.attention.dsa.dsa_token_shard import (
+    dsa_token_shard_enabled,
+    get_dsa_token_shard_plan,
+)
+from sglang.srt.layers.layer_boundary.layout import TokenAxis
 from sglang.srt.layers.attention.dsa.utils import (
     maybe_prefetch_next_full_attention_kv,
 )
@@ -272,6 +276,7 @@ if _is_cuda:
     from sglang.kernels.ops.gemm.tiny_gemm import tiny_gemm_bf16
 elif _is_npu:
     from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
+        RankLocalDsaOutput,
         forward_dsa_core_npu,
         forward_dsa_prepare_npu,
         forward_mha_core_npu,
@@ -3294,6 +3299,43 @@ class DeepseekV2DecoderLayer(nn.Module):
             and layer_id % config.moe_layer_freq == 0
         )
 
+    def _a3_local_projection_plan(self, forward_batch):
+        """Eligibility for keeping this rank's attention output rows local.
+
+        The FFN boundary entry must already accept an attention-TP-sliced MoE
+        input, the residual stream must carry the current batch, and the
+        token-shard plan must describe this rank's slice.
+        """
+        plan = get_dsa_token_shard_plan(forward_batch)
+        if plan is None:
+            return None
+        entry = self.ffn_boundary.plan.path_for(forward_batch).entry
+        if TokenAxis.ATTN_TP not in entry.input_rows.sharded:
+            return None
+        stream = residual_batch.stream_of(forward_batch)
+        if stream.pending is not None:
+            return None
+        residual = stream.residual
+        if not isinstance(residual, torch.Tensor) or residual.shape[0] not in (
+            plan.rows,
+            plan.num_tokens_pad,
+        ):
+            return None
+        return plan
+
+    def _apply_a3_local_residual(self, hidden_states, forward_batch, plan):
+        """Fused add+RMSNorm on this rank's rows; publish the sliced MoE input."""
+        stream = residual_batch.stream_of(forward_batch)
+        residual = stream.residual
+        if residual.shape[0] == plan.num_tokens_pad:
+            residual = residual[plan.local_start : plan.local_end_with_pad]
+        hidden_states, residual = self.post_attention_layernorm(
+            hidden_states, residual
+        )
+        stream.write(residual)
+        get_forward().set("moe_input_attn_tp_sliced", True)
+        return hidden_states
+
     def forward(
         self,
         positions: torch.Tensor,
@@ -3314,7 +3356,26 @@ class DeepseekV2DecoderLayer(nn.Module):
             quant_format=self._resolve_gfx95_quant_format(),
         )
 
-        with self.self_attn.maybe_use_decode_attn_tp(forward_batch):
+        local_plan = None
+        if (
+            _is_npu
+            and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+            and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+            and captured_last_layer_outputs is None
+        ):
+            local_plan = self._a3_local_projection_plan(forward_batch)
+        # Only this scope may receive a RankLocalDsaOutput from the attention
+        # core: the flag confines the rank-local return to a caller that
+        # verified boundary and residual eligibility.
+        projection_scope = (
+            get_forward().scoped(npu_a3_local_projection=True)
+            if local_plan is not None
+            else nullcontext()
+        )
+
+        with projection_scope, self.self_attn.maybe_use_decode_attn_tp(
+            forward_batch
+        ):
             if getattr(self.self_attn, "defer_cp_decode_attn_tp", False):
                 assert get_cp_decode_attn_tp_ctx().use_decode_attn_tp == (
                     self.attn_boundary.plan.variant_for(forward_batch)
@@ -3340,8 +3401,22 @@ class DeepseekV2DecoderLayer(nn.Module):
                 forward_batch, next_full_attention_layer_id
             )
 
-        hidden_states = self.attn_boundary.finish(hidden_states, forward_batch)
-        hidden_states = self.ffn_boundary.prepare(hidden_states, forward_batch)
+        if local_plan is not None and isinstance(
+            hidden_states, RankLocalDsaOutput
+        ):
+            # Rank-local attention output: apply the residual and RMSNorm on
+            # this rank's rows and let the MegaMoE dispatcher consume the
+            # attention-TP-sliced input without restoring token order.
+            hidden_states = self._apply_a3_local_residual(
+                hidden_states.hidden_states, forward_batch, local_plan
+            )
+        else:
+            hidden_states = self.attn_boundary.finish(
+                hidden_states, forward_batch
+            )
+            hidden_states = self.ffn_boundary.prepare(
+                hidden_states, forward_batch
+            )
 
         if isinstance(self.mlp, DeepseekV2MLP):
             gemm_output_zero_allocator = None
