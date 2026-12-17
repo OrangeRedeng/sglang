@@ -3701,6 +3701,18 @@ class KVCacheConfigurator:
         )
 
         slack_gb = pre_model_load_memory * (1 - get_schedule().mem_fraction_static)
+        workspace_gib = None
+        if self.device == "npu" and not self.is_draft_worker:
+            from sglang.srt.hardware_backend.npu.moe.mega_moe import (
+                unallocated_arch35_workspace_gib,
+            )
+
+            workspace_gib = unallocated_arch35_workspace_gib()
+            if workspace_gib:
+                slack_gb += workspace_gib
+                logger.info(
+                    "NPU Arch35 MegaMoE workspace reserve: %d GiB", workspace_gib
+                )
         if (
             self.device == "npu"
             and not self.is_draft_worker
@@ -3711,6 +3723,7 @@ class KVCacheConfigurator:
             from sglang.srt.hardware_backend.npu.attention.dcp_memory import (
                 runtime_gather_reserve_bytes,
             )
+            from sglang.srt.layers.moe.utils import get_moe_a2a_backend
 
             context_tokens = self.model_config.context_len
             if (max_total_tokens := get_schedule().max_total_tokens) is not None:
@@ -3731,6 +3744,15 @@ class KVCacheConfigurator:
             logger.info(
                 "NPU DCP runtime gather reserve: %.3f GiB", gather_bytes / (1 << 30)
             )
+            if (
+                gather_bytes
+                and workspace_gib is None
+                and get_parallel().moe_ep_size > 1
+                and not get_moe_a2a_backend().runs_persistent_kernel()
+            ):
+                # Retain the existing allowance for EP protocols without a
+                # separately accounted native workspace.
+                slack_gb += 1
         # Every prefill batch fits a captured bucket when batches are capped at the
         # request slots; the exemption also needs an explicit Mamba size: a larger
         # rest_memory would otherwise auto-size a bigger physical Mamba pool below.

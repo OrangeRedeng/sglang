@@ -101,6 +101,31 @@ def destroy_mega_moe_buffers() -> None:
             del buffers[key]
 
 
+def unallocated_arch35_workspace_gib() -> int | None:
+    from sglang.srt.environ import envs
+    from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
+    from sglang.srt.layers.moe.utils import (
+        get_moe_a2a_backend,
+        get_moe_ascend_ops_config,
+    )
+    from sglang.srt.runtime_context import get_parallel
+
+    if not (
+        get_moe_a2a_backend().is_ascend_ops()
+        and get_moe_ascend_ops_config().uses_fused_op
+        and is_npu_arch35()
+    ):
+        return None
+    group = get_parallel().moe_ep_group.device_group
+    if group in get_resources().buffers.get(_BUFFER_NAME, {}):
+        return 0
+    # Arch35 registers its workspace on first use, after the KV memory probe.
+    reserve = envs.SGLANG_NPU_A5_MEGAMOE_WORKSPACE_GIB.get()
+    if reserve <= 0:
+        raise ValueError("SGLANG_NPU_A5_MEGAMOE_WORKSPACE_GIB must be positive")
+    return reserve
+
+
 def prepare_mega_moe_arch22_weights(
     layer, prefix, weight, *, packed_int4=False
 ) -> bool:

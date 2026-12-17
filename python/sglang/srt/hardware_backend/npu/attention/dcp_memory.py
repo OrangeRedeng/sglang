@@ -36,6 +36,4 @@ def runtime_gather_reserve_bytes(
     local_rows = (context_tokens + dcp_size - 1) // dcp_size
     prefix_bytes = 2 * padded_context * prefix_row_bytes
     local_sends = 4 * local_rows * prefix_row_bytes
-    # Native EP kernels also need non-Torch memory.
-    native_headroom = (1 << 30) if parallel.moe_ep_size > 1 else 0
-    return row_bytes + prefix_bytes + local_sends + native_headroom
+    return row_bytes + prefix_bytes + local_sends
