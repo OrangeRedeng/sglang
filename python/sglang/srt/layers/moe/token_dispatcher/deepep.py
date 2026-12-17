@@ -832,7 +832,10 @@ class _DeepEPDispatcherImplNormal(_DeepEPDispatcherImplBase):
                 quant_mode = "bf16"
             return {"quant_mode": quant_mode}
 
-        if not self.use_mxfp4 and not self.use_mxfp8:
+        if self.deepep_output_dtype in (
+            DispatcherOutputDtype.BF16,
+            DispatcherOutputDtype.INT8,
+        ):
             # A3's legacy pybind Buffer does not expose its dispatch signature.
             # It selects BF16/INT8 dispatch through the DeepEP runtime instead.
             return {}
