@@ -1,5 +1,5 @@
 from dataclasses import fields
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple
 
 import torch
 from sgl_kernel_npu.operators.matmul import batch_matmul_transpose
@@ -41,8 +41,13 @@ from sglang.srt.layers.attention.dsa.utils import (
 from sglang.srt.layers.dcp.planner import prepare_decode_context_parallel_metadata
 from sglang.srt.layers.layer_boundary import get_attn_tp_context
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
+from sglang.srt.model_executor.forward_mode import ForwardMode
+from sglang.srt.model_executor.runner_utils.prefill_graph import (
+    is_in_prefill_graph_scope,
+)
 from sglang.srt.runtime_context import get_disagg
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
+from sglang.srt.utils import print_info_once
 
 if TYPE_CHECKING:
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -396,6 +401,11 @@ def forward_mla_core_npu(
 
 
 # region DSA
+class _NarrowDsaQuery(NamedTuple):
+    latent: torch.Tensor
+    original_rows: int
+
+
 def _apply_interleaved_rope_with_half_output(rotary_emb, positions, q_pe, k_pe):
     """Apply RoPE to interleaved Q/K and return half-layout outputs."""
     rotary_emb.get_cos_sin_with_position(positions)
@@ -421,7 +431,7 @@ def forward_dsa_prepare_npu(
 ):
     dynamic_scale = None
     # Resolved here so the core can read the cached plan back.
-    get_dsa_token_shard_plan(forward_batch)
+    shard_plan = get_dsa_token_shard_plan(forward_batch)
     mla_preprocess_used = (
         is_mla_preprocess_enabled()
         and not forward_batch.forward_mode.is_extend_or_draft_extend_or_mixed()
@@ -510,7 +520,16 @@ def forward_dsa_prepare_npu(
 
         q_nope, q_pe = q.split([m.qk_nope_head_dim, m.qk_rope_head_dim], dim=-1)
 
-        q_nope_out = batch_matmul_transpose(q_nope, m.w_kc, impl="torch_npu")
+        narrow = (
+            shard_plan is not None
+            and forward_batch.forward_mode is ForwardMode.EXTEND
+            and not is_in_prefill_graph_scope()
+            and q.dtype == torch.bfloat16
+            and getattr(m, "w_kc_full", None) is not None
+            and getattr(m, "w_vc_full", None) is not None
+        )
+        if not narrow:
+            q_nope_out = batch_matmul_transpose(q_nope, m.w_kc, impl="torch_npu")
 
         # NoPE layers (skip_rope=True, rotary_emb=None) skip rope entirely,
         # mirroring the None guard in forward_mla_prepare_npu.
@@ -530,6 +549,23 @@ def forward_dsa_prepare_npu(
                         m.rotary_emb.cos_sin_cache.index_select(0, positions)
                     )
                 q_pe, k_pe = m.rotary_emb(positions, q_pe, k_pe)
+
+        if narrow:
+            # Exchange narrow Q before the absorbed K projection expands it.
+            original_rows = q_nope.shape[0]
+            local_query = dsa_token_shard_redistribute_heads(
+                torch.cat((q_nope, q_pe), dim=-1), shard_plan
+            )
+            q_nope, q_pe = local_query.split(
+                [m.qk_nope_head_dim, m.qk_rope_head_dim], dim=-1
+            )
+            q_nope_out = _NarrowDsaQuery(
+                batch_matmul_transpose(
+                    q_nope.contiguous(), m.w_kc_full, impl="torch_npu"
+                ),
+                original_rows,
+            )
+            print_info_once("NPU DSA: using narrow query exchange and token-local V")
 
         if dsa_use_prefill_cp(forward_batch):
             # support allgather+rerrange
@@ -715,7 +751,7 @@ def forward_dsa_core_npu(
     m: "DeepseekV2AttentionMLA",
     q_pe: torch.Tensor,
     k_pe: torch.Tensor,
-    q_nope_out: torch.Tensor,
+    q_nope_out: torch.Tensor | _NarrowDsaQuery,
     k_nope: torch.Tensor,
     topk_indices: torch.Tensor,
     forward_batch: "ForwardBatch",
@@ -738,6 +774,7 @@ def forward_dsa_core_npu(
     # Under DCP, set only for an extend that gathers the KV: the plan refuses
     # the query gather, so a forward never takes both paths.
     dsa_token_shard_plan = get_dsa_token_shard_plan(forward_batch)
+    narrow = isinstance(q_nope_out, _NarrowDsaQuery)
     if dsa_token_shard_plan is None:
         attn_output = forward_mla_attention_npu(
             m,
@@ -760,11 +797,14 @@ def forward_dsa_core_npu(
                 f"it: attn_mqa_for_dsa_token_shard={m.attn_mqa_for_dsa_token_shard is not None}, "
                 f"topk_indices={topk_indices is not None}"
             )
-        dsa_token_shard_rows = q_nope_out.shape[0]
-        q_nope_out = dsa_token_shard_redistribute_heads(
-            q_nope_out, dsa_token_shard_plan
-        )
-        q_pe = dsa_token_shard_redistribute_heads(q_pe, dsa_token_shard_plan)
+        if narrow:
+            q_nope_out, dsa_token_shard_rows = q_nope_out
+        else:
+            dsa_token_shard_rows = q_nope_out.shape[0]
+            q_nope_out = dsa_token_shard_redistribute_heads(
+                q_nope_out, dsa_token_shard_plan
+            )
+            q_pe = dsa_token_shard_redistribute_heads(q_pe, dsa_token_shard_plan)
         # A separate name is load-bearing: topk_indices is returned for the
         # next layer, and rebinding it would hand that a slice of a slice.
         topk_is_local = getattr(forward_batch, "npu_indexer_topk_is_local", None)
@@ -809,18 +849,28 @@ def forward_dsa_core_npu(
             k_rope=k_pe.contiguous(),
             topk_indices=attn_topk_indices,
         )
+        attn_output = attn_output.reshape(dsa_token_shard_plan.rows, -1, m.kv_lora_rank)
+        if narrow:
+            # Restore token order after V narrows the result, retaining the
+            # existing output projection and layer-boundary contract.
+            attn_output = batch_matmul_transpose(
+                attn_output.contiguous(), m.w_vc_full, impl="torch_npu"
+            )
         attn_output = dsa_token_shard_restore_tokens(
-            attn_output.reshape(dsa_token_shard_plan.rows, -1, m.kv_lora_rank),
+            attn_output,
             dsa_token_shard_plan,
             dsa_token_shard_rows,
         )
-        attn_output = attn_output.view(-1, m.num_local_heads, m.kv_lora_rank)
 
     if dcp_gathers_kv:
         # So no later layer or forward reads a stale gather.
         dcp_metadata.extend_kv = None
 
-    attn_bmm_output = batch_matmul_transpose(attn_output, m.w_vc, impl="torch_npu")
+    attn_bmm_output = (
+        attn_output
+        if narrow
+        else batch_matmul_transpose(attn_output, m.w_vc, impl="torch_npu")
+    )
 
     attn_bmm_output = attn_bmm_output.reshape(-1, m.num_local_heads * m.v_head_dim)
 
