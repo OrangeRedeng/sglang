@@ -362,6 +362,12 @@ def _init_parallel_groups(
         tp_size=tp_size,
     )
 
+    if backend == "hccl" and envs.SGLANG_NPU_AUTOTUNE_DEEPEP_HCCL.get():
+        from sglang.srt.hardware_backend.npu.deepep_hccl import (
+            configure_deepep_hccl,
+        )
+
+        configure_deepep_hccl(server_args)
     init_distributed_environment(
         backend=backend,
         world_size=world_size,
