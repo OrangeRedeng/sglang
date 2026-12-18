@@ -26,6 +26,7 @@ from this plan, so both pick the same rows.
 from typing import TYPE_CHECKING, Optional
 
 import torch
+
 from sglang.srt.environ import envs
 from sglang.srt.hardware_backend.npu.dcp_extend_gather import (
     NPUDecodeContextParallelMetadata,

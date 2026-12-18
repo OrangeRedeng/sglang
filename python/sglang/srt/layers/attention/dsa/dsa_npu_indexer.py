@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import List, NamedTuple, Optional
 
 import torch
+
 from sglang.srt.environ import envs
 from sglang.srt.layers.attention.dsa.dsa_token_shard import (
     get_dsa_token_shard_plan,
@@ -35,6 +36,7 @@ if is_npu():
     )
     from sgl_kernel_npu.operators.quant import dynamic_quant
     from sgl_kernel_npu.operators.rope import rotary_mul
+
     from sglang.srt.hardware_backend.npu.utils import get_indexer_weight_stream
 
 _use_ag_after_qlora = envs.SGLANG_USE_AG_AFTER_QLORA.get()
