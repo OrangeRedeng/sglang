@@ -1480,6 +1480,7 @@ class Envs:
     # DCP extend on NPU: above this many new tokens the prefix KV is gathered
     # whatever the bytes say, as the query path's fp32 merge grows with them.
     SGLANG_NPU_DCP_EXTEND_QUERY_GATHER_MAX_TOKENS = EnvInt(4096)
+    SGLANG_NPU_DSA_CACHE_EXTEND_QUERY_LENS = EnvBool(False)
     SGLANG_NPU_DCP_PACKED_PREFETCH = EnvBool(False)
     SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A = EnvBool(False)
     # Rank-local DSA -> V/O -> residual/RMSNorm -> MoE handoff on A3: keep the

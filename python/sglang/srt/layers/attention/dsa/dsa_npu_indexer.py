@@ -4,9 +4,11 @@ from functools import lru_cache
 from typing import List, NamedTuple, Optional
 
 import torch
-
 from sglang.srt.environ import envs
-from sglang.srt.layers.attention.dsa.dsa_token_shard import get_dsa_token_shard_plan
+from sglang.srt.layers.attention.dsa.dsa_token_shard import (
+    get_dsa_token_shard_plan,
+    npu_dsa_extend_query_lens,
+)
 from sglang.srt.layers.attention.dsa.dsa_token_shard_layout import (
     cumulative,
     plan_dsa_token_shard,
@@ -707,7 +709,7 @@ class DSANPUIndexerMixin:
                 )
             else:
                 actual_seq_lengths_kv = forward_batch.seq_lens
-                actual_seq_lengths_q = forward_batch.extend_seq_lens.cumsum(dim=0)
+                actual_seq_lengths_q = npu_dsa_extend_query_lens(forward_batch)
         else:
             if attn_backend.forward_metadata.actual_seq_lengths_q is None:
                 if (
