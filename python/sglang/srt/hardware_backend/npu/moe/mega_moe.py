@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import torch
 import torch.nn.functional as F
 
-from sglang.srt.runtime_context import get_buffer, get_resources
+from sglang.srt.runtime_context import get_buffer, get_exec, get_resources
 from sglang.srt.utils.device import is_npu
 
 if is_npu():
@@ -197,6 +197,11 @@ def prepare_mega_moe_arch22_weights(
     elif stacked.is_floating_point():
         stacked = stacked.transpose(1, 2)
     weight.data = stacked
+    vars(layer).pop(f"_mega_moe_{prefix}_args", None)
+    layer._derived_weight_cache_error = (
+        "Online weight updates are unsupported with Arch22 MegaMoE because "
+        "they bypass NZ weight preparation and may leave captured scales stale."
+    )
     return True
 
 
@@ -206,6 +211,13 @@ def _arch22_expert_args(layer, prefix, int4, quantized):
     bias = getattr(layer, f"{prefix}_scale_bias", None)
     if bias is None:
         bias = getattr(layer, f"{prefix}_weight_bias", None)
+    # EPLB updates scale and bias storage in place, including when a graph is replayed.
+    cache_name = f"_mega_moe_{prefix}_args"
+    cacheable = not get_exec().moe.enable_eplb
+    if cacheable:
+        cached = getattr(layer, cache_name, None)
+        if cached is not None:
+            return cached
     scales = None
     if quantized:
         if scale is None:
@@ -228,7 +240,10 @@ def _arch22_expert_args(layer, prefix, int4, quantized):
     biases = None
     if bias is not None:
         biases = list(bias.float().flatten(1).contiguous().unbind(0))
-    return weights, scales, biases
+    args = (weights, scales, biases)
+    if cacheable:
+        setattr(layer, cache_name, args)
+    return args
 
 
 def _arch35_expert_args(layer, prefix):
