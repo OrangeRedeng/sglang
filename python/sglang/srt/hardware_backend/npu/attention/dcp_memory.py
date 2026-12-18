@@ -9,6 +9,7 @@ def runtime_gather_reserve_bytes(
     *,
     context_tokens=0,
     kv_element_size=2,
+    page_size=128,
 ):
     """Device bytes the DCP extend gather needs beyond the KV pool, so the
     pool sizing leaves them free. The caller gates on DCP enabled.
@@ -31,9 +32,11 @@ def runtime_gather_reserve_bytes(
     # and their transient local reads/padding alongside the existing budget
     # for the position-ordered fallback.
     dcp_size = parallel.dcp_size
-    # The gather scratch uses token-interleaved rows, independent of KV pages.
-    padded_context = context_tokens + dcp_size - 1
-    local_rows = (context_tokens + dcp_size - 1) // dcp_size
+    cycle = page_size * dcp_size
+    padded_context = context_tokens + page_size * (dcp_size - 1)
+    local_rows = ((context_tokens + cycle - 1) // cycle) * page_size
     prefix_bytes = 2 * padded_context * prefix_row_bytes
     local_sends = 4 * local_rows * prefix_row_bytes
-    return row_bytes + prefix_bytes + local_sends
+    # Native EP kernels also need non-Torch memory.
+    native_headroom = (1 << 30) if parallel.moe_ep_size > 1 else 0
+    return row_bytes + prefix_bytes + local_sends + native_headroom

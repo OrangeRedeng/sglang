@@ -161,3 +161,7 @@ class TestAscendDeepGemm(unittest.TestCase):
                     ValueError, "requires torch.compile disabled"
                 ):
                     moe_hook.validate_ascend_deepgemm(cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

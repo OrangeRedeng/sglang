@@ -313,11 +313,11 @@ class TestRuntimeReserve(unittest.TestCase):
         self.assertGreater(self.reserve(dcp=2), self.reserve(dcp=16))
 
     def test_reserve_covers_two_padded_slots_and_local_sends(self):
-        context = 2049
+        context = 2048
         kv_row_bytes = (512 + 64) * 2
         staging = 2 * 8192 * 7168 * 2
-        packed = 2 * (context + 15) * kv_row_bytes
-        sends = 4 * 129 * kv_row_bytes
+        packed = 2 * (context + 15 * 128) * kv_row_bytes
+        sends = 4 * 128 * kv_row_bytes
         self.assertEqual(self.reserve(context_tokens=context), staging + packed + sends)
         self.assertEqual(
             self.reserve(context_tokens=context, kv_element_size=4),

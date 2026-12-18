@@ -3723,7 +3723,6 @@ class KVCacheConfigurator:
             from sglang.srt.hardware_backend.npu.attention.dcp_memory import (
                 runtime_gather_reserve_bytes,
             )
-            from sglang.srt.layers.moe.utils import get_moe_a2a_backend
 
             context_tokens = self.model_config.context_len
             if (max_total_tokens := get_schedule().max_total_tokens) is not None:
@@ -3739,20 +3738,14 @@ class KVCacheConfigurator:
                 ),
                 context_tokens=context_tokens,
                 kv_element_size=self.kv_cache_dtype.itemsize,
+                page_size=get_schedule().page_size,
             )
             slack_gb += gather_bytes / (1 << 30)
             logger.info(
                 "NPU DCP runtime gather reserve: %.3f GiB", gather_bytes / (1 << 30)
             )
-            if (
-                gather_bytes
-                and workspace_gib is None
-                and get_parallel().moe_ep_size > 1
-                and not get_moe_a2a_backend().runs_persistent_kernel()
-            ):
-                # Retain the existing allowance for EP protocols without a
-                # separately accounted native workspace.
-                slack_gb += 1
+            # The reserve above already includes the native EP headroom for any
+            # EP > 1 configuration, so no separate EP allowance is added here.
         # Every prefill batch fits a captured bucket when batches are capped at the
         # request slots; the exemption also needs an explicit Mamba size: a larger
         # rest_memory would otherwise auto-size a bigger physical Mamba pool below.
