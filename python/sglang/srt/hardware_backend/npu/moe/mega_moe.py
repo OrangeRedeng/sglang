@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
+
 from sglang.srt.runtime_context import get_buffer, get_resources
 from sglang.srt.utils.device import is_npu
 
