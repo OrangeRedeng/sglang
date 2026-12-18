@@ -640,26 +640,196 @@ def _a5_local_output_weight(m):
     return None
 
 
-def _gather_a5_output_weight(weight, group):
+def _gather_a5_output_weight(weight, group, into=None):
+    """Gather a TP-sharded O weight into rank-major full order.
+
+    ``into`` optionally supplies the persistent buffers of a streamed slot:
+    the gathered payload/scale temps are reused when their geometry matches,
+    so repeated forwards write the same addresses instead of allocating.
+    """
     if isinstance(weight, MXFP8OutputWeight):
-        full = []
-        for shard in weight:
+        world = group.world_size
+        package = into.get("package") if into is not None else None
+        if not (
+            isinstance(package, MXFP8OutputWeight)
+            and package.weight.shape
+            == (world * weight.weight.shape[0], weight.weight.shape[1])
+            and package.weight.dtype == weight.weight.dtype
+            and package.weight.device == weight.weight.device
+            and package.scale.shape
+            == (world * weight.scale.shape[0], *weight.scale.shape[1:])
+        ):
+            package = MXFP8OutputWeight(
+                weight.weight.new_empty(
+                    (world * weight.weight.shape[0], weight.weight.shape[1])
+                ),
+                weight.scale.new_empty(
+                    (world * weight.scale.shape[0], *weight.scale.shape[1:])
+                ),
+            )
+        temps = into.get("gathered") if into is not None else None
+        if not (isinstance(temps, list) and len(temps) == len(weight)):
+            temps = [None] * len(weight)
+        gathered = []
+        for shard, full_slot, temp in zip(weight, package, temps, strict=True):
             # Gather bytes, then concatenate the input columns and scale pairs
             # in the same rank order as the narrow attention head blocks.
             send = shard.transpose(0, 1).contiguous().view(torch.uint8)
-            gathered = send.new_empty((group.world_size * send.shape[0], *send.shape[1:]))
-            group.all_gather_into_tensor(gathered, send)
-            merged = gathered.reshape(group.world_size, *send.shape)
-            full.append(merged.transpose(0, 1).flatten(1, 2).transpose(0, 1).view(shard.dtype))
-        return MXFP8OutputWeight(*full)
+            expected = (world * send.shape[0], *send.shape[1:])
+            if temp is None or temp.shape != expected or temp.dtype != torch.uint8:
+                temp = send.new_empty(expected)
+            group.all_gather_into_tensor(temp, send)
+            merged = temp.reshape(world, *send.shape)
+            full_slot.view(torch.uint8).copy_(
+                merged.transpose(0, 1).flatten(1, 2).transpose(0, 1)
+            )
+            gathered.append(temp)
+        if into is not None:
+            into["package"] = package
+            into["gathered"] = gathered
+        return package
 
-    full, shard = _a3_alloc_o(weight, group)
-    group.all_gather_into_tensor(full, shard)
+    full = into.get("package") if into is not None else None
+    expected_full = (group.world_size * weight.shape[1], weight.shape[0])
+    if not (
+        isinstance(full, torch.Tensor)
+        and full.shape == expected_full
+        and full.dtype == weight.dtype
+        and full.device == weight.device
+    ):
+        full = weight.new_empty(expected_full)
+    send = weight.t().contiguous()
+    group.all_gather_into_tensor(full, send)
+    if into is not None:
+        into["package"] = full
+        into["gathered"] = None
     return full
 
 
+class _A5OStream:
+    """Streamed, non-resident rank-local O weights in parity buffers.
+
+    The slot scheme follows PR #51854's streamed O-proj: ``layer_id % depth``
+    reuses a fixed buffer instead of holding a standing replica per layer or
+    allocating per forward. This port extends it for the A5 rank-local path:
+    the next eligible layer's weight is gathered on a side stream while the
+    current layer's attention and MoE compute run, the projection consumes it
+    through an event, and counters report the collectives actually issued
+    rather than configuration. MXFP8 weights keep their quantized payload and
+    paired scales; #51854's dequantize-to-BF16 fallback is deliberately not
+    ported because it changes the O numerics.
+    """
+
+    _DEPTHS = (0, 2, 3)
+
+    def __init__(self, depth: int) -> None:
+        if depth not in self._DEPTHS:
+            raise ValueError(
+                "SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS must be 0 (gather per "
+                f"forward), 2 (double) or 3 (triple) buffering, got {depth}"
+            )
+        self.depth = depth
+        self.stream = None  # Side stream, created on first NPU use.
+        self.slots = [None] * depth  # One {'package', 'gathered'} per parity.
+        self.pending = None  # (layer_id, slot_index, event) of a prefetch.
+        self.stats = {
+            "eligible_layers": 0,
+            "resident_layers": 0,
+            "resident_uses": 0,
+            "prefetch_hits": 0,
+            "prefetch_misses": 0,
+            "all_gathers": 0,
+        }
+
+    def _side_stream(self, device):
+        if device.type != "npu":
+            return None
+        if self.stream is None:
+            self.stream = torch.npu.Stream(priority=0)
+        return self.stream
+
+    def _fill(self, slot_index, weight, group):
+        slot = self.slots[slot_index]
+        if slot is None:
+            slot = {"package": None, "gathered": None}
+            self.slots[slot_index] = slot
+        return _gather_a5_output_weight(weight, group, into=slot)
+
+    def _settle_pending(self, layer_id):
+        pending = self.pending
+        if pending is None:
+            return
+        self.pending = None
+        if pending[0] != layer_id and pending[2] is not None:
+            # The side stream may still be writing a slot; order this stream
+            # behind it instead of assuming the next take consumes it.
+            torch.npu.current_stream().wait_event(pending[2])
+
+    def take(self, m, weight, group):
+        """The resident weight, or this layer's slot filled by prefetch or gather."""
+        resident = getattr(m, "_a5_resident_o", None)
+        if resident is not None:
+            self.stats["resident_uses"] += 1
+            self._settle_pending(m.layer_id)
+            return resident
+        if self.depth == 0:
+            package = _gather_a5_output_weight(weight, group)
+            self.stats["prefetch_misses"] += 1
+        else:
+            pending = self.pending
+            if pending is not None and pending[0] == m.layer_id:
+                _, slot_index, event = pending
+                self.pending = None
+                if event is not None:
+                    torch.npu.current_stream().wait_event(event)
+                package = self.slots[slot_index]["package"]
+                self.stats["prefetch_hits"] += 1
+            else:
+                self._settle_pending(m.layer_id)
+                package = self._fill(m.layer_id % self.depth, weight, group)
+                self.stats["prefetch_misses"] += 1
+        self.stats["all_gathers"] += 2 if isinstance(weight, MXFP8OutputWeight) else 1
+        return package
+
+    def after(self, m):
+        """Prefetch the next eligible non-resident layer's O weight."""
+        if self.depth == 0:
+            return
+        peer = getattr(m, "_a5_o_stream_peer", None)
+        if peer is None or getattr(peer, "_a5_resident_o", None) is not None:
+            return
+        weight = peer._a5_local_o_proj
+        stream = self._side_stream(weight.device)
+        if stream is None:
+            # No side stream (host tests, or a non-NPU device): the next
+            # take() fills the slot inline on the calling stream.
+            return
+        # The side stream may rewrite slot (peer.layer_id % depth) only after
+        # its previous reader finished; the wait covers everything enqueued on
+        # the current stream, including this layer's projection.
+        stream.wait_stream(torch.npu.current_stream())
+        slot_index = peer.layer_id % self.depth
+        with torch.npu.stream(stream):
+            self._fill(slot_index, weight, get_parallel().attn_tp_group)
+            event = stream.record_event()
+        self.pending = (peer.layer_id, slot_index, event)
+
+
+_A5_O_STREAM = None
+
+
+def _a5_o_stream() -> _A5OStream:
+    global _A5_O_STREAM
+    if _A5_O_STREAM is None:
+        _A5_O_STREAM = _A5OStream(envs.SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS.get())
+    return _A5_O_STREAM
+
+
 def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
-    from sglang.srt.layers.moe.utils import get_moe_a2a_backend, get_moe_ascend_ops_config
+    from sglang.srt.layers.moe.utils import (
+        get_moe_a2a_backend,
+        get_moe_ascend_ops_config,
+    )
 
     if resident_layers < 0:
         raise ValueError("A5 resident O layer count must be nonnegative")
@@ -706,18 +876,37 @@ def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
         logger.warning("A5 rank-local DSA disabled because attention-TP layouts differ")
         return
 
+    eligible = []
+    resident_count = 0
     for decoder, weight in zip(model.layers, weights, strict=True):
         if weight is None:
             continue
         attention = decoder.self_attn
         attention._a5_local_o_proj = weight
+        eligible.append(attention)
         if resident_layers:
             attention._a5_resident_o = _gather_a5_output_weight(weight, group)
             resident_layers -= 1
-        if weight is not attention.o_proj.weight or hasattr(attention, "_a5_resident_o"):
+            resident_count += 1
+        if weight is not attention.o_proj.weight or hasattr(
+            attention, "_a5_resident_o"
+        ):
             attention.o_proj._derived_weight_cache_error = (
                 "Restart with A5 rank-local O disabled before updating weights."
             )
+    if eligible:
+        for attention, peer in zip(eligible, eligible[1:]):
+            attention._a5_o_stream_peer = peer
+        eligible[-1]._a5_o_stream_peer = None
+        streamed = _a5_o_stream()
+        streamed.stats["eligible_layers"] = len(eligible)
+        streamed.stats["resident_layers"] = resident_count
+        logger.info(
+            "A5 rank-local O: %d eligible, %d resident, streamed buffer depth %d",
+            len(eligible),
+            resident_count,
+            streamed.depth,
+        )
 
 
 def _project_local_dsa_rows(m, values, plan):
@@ -746,9 +935,7 @@ def _project_local_dsa_rows(m, values, plan):
             o_weight, shard = _a3_alloc_o(weight, group)
             group.all_gather_into_tensor(o_weight, shard)
     else:
-        o_weight = getattr(m, "_a5_resident_o", None)
-        if o_weight is None:
-            o_weight = _gather_a5_output_weight(weight, group)
+        o_weight = _a5_o_stream().take(m, weight, group)
 
     quantized_o = a5_weight is not None and isinstance(o_weight, MXFP8OutputWeight)
     o_shape = o_weight.weight.shape if quantized_o else o_weight.shape
@@ -772,6 +959,10 @@ def _project_local_dsa_rows(m, values, plan):
         output = npu_w8a8_mxfp8_linear(values, o_weight.weight, [], o_weight.scale)
     else:
         output = values @ o_weight
+    if a5_weight is not None:
+        # Overlap the next eligible layer's O gather with this layer's
+        # residual, RMSNorm and MoE compute.
+        _a5_o_stream().after(m)
     print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
     return RankLocalDsaOutput(output)
 
@@ -1226,10 +1417,7 @@ def forward_dsa_core_npu(
             attn_output = batch_matmul_transpose(
                 attn_output.contiguous(), m.w_vc_full, impl="torch_npu"
             )
-            if (
-                gate is None
-                and runtime_context.get_forward().npu_a3_local_projection
-            ):
+            if gate is None and runtime_context.get_forward().npu_a3_local_projection:
                 # Keep the output on this rank's rows: project O locally and
                 # hand rank-local hidden states straight to the FFN boundary.
                 # The scope flag means the decoder layer verified boundary and

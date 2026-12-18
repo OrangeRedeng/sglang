@@ -1495,6 +1495,10 @@ class Envs:
     SGLANG_NPU_A5_MEGAMOE_STREAM_LOCAL_PROJECTION = EnvBool(False)
     SGLANG_NPU_A5_MEGAMOE_ROUTING_FAST_PATH = EnvBool(False)
     SGLANG_NPU_A5_MEGAMOE_RESIDENT_O_LAYERS = EnvInt(0)
+    # Parity buffers shared by the streamed (non-resident) rank-local O
+    # weights: 0 gathers a fresh buffer every forward, 2/3 give double or
+    # triple buffering with a next-layer side-stream prefetch.
+    SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS = EnvInt(2)
     # Skip the separate padded-row masking kernels when the MegaMoE dispatcher
     # tolerates valid expert ids with zero weight on padded rows.
     SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH = EnvBool(False)

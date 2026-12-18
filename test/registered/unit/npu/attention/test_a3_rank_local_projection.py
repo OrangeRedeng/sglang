@@ -29,7 +29,9 @@ from sglang.test.test_utils import CustomTestCase
 register_cpu_ci(est_time=1, suite="base-a-test-cpu")
 
 REPO = Path(__file__).resolve().parents[5]
-ATTENTION = "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
+ATTENTION = (
+    "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
+)
 TOPK = "python/sglang/srt/hardware_backend/npu/moe/topk.py"
 MODEL = "python/sglang/srt/models/deepseek_v2.py"
 
@@ -53,7 +55,9 @@ def load_source(relative_path, names, namespace, owner=None):
         )
     ]
     found = {
-        node.name for node in chosen if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+        node.name
+        for node in chosen
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     }
     found |= {
         target.id
@@ -99,9 +103,7 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
             rows = -(-tokens // ranks)  # ceil: the padded per-rank row count
             # Per-rank latent rows carrying every rank's head block, and the
             # per-rank local V and o_proj weights.
-            latent = [
-                torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)
-            ]
+            latent = [torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)]
             w_vc = [torch.randn(heads, d_latent, d_v) for _ in range(ranks)]
             o_weight = [
                 torch.randn(hidden, heads * d_v) for _ in range(ranks)
@@ -119,9 +121,7 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
                         continue
                     block = latent[r][:, j * heads : (j + 1) * heads, :]
                     values = torch.einsum("rhd,hdv->rhv", block, w_vc[j])
-                    partial[start : start + count] = values[:count].reshape(
-                        count, -1
-                    )
+                    partial[start : start + count] = values[:count].reshape(count, -1)
                 ref += partial @ o_weight[j].t()
 
             # Local path on rank 0's rows: replicated V then replicated O.
@@ -131,9 +131,7 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
             local = values.reshape(rows, -1) @ o_full
 
             valid = min(rows, tokens)
-            torch.testing.assert_close(
-                local[:valid], ref[:valid], atol=1e-4, rtol=1e-4
-            )
+            torch.testing.assert_close(local[:valid], ref[:valid], atol=1e-4, rtol=1e-4)
 
     def test_padded_rows_are_zeroed_before_the_o_projection(self):
         """Rows past the real token tail must be zero, not stale memory."""
@@ -173,9 +171,7 @@ class TestLocalResidualSlice(CustomTestCase):
             norm = torch.rsqrt(added[:local_end].pow(2).mean(-1, keepdim=True) + 1e-6)
             normed = added[:local_end] * norm
             full_added = residual_full + hidden_full
-            full_norm = torch.rsqrt(
-                full_added.pow(2).mean(-1, keepdim=True) + 1e-6
-            )
+            full_norm = torch.rsqrt(full_added.pow(2).mean(-1, keepdim=True) + 1e-6)
             full_normed = full_added * full_norm
             torch.testing.assert_close(normed, full_normed[:local_end])
 
@@ -222,7 +218,9 @@ class TestRankLocalEligibility(CustomTestCase):
             is_nextn=False,
             mlp=_MoE(
                 is_hash=False,
-                topk=SimpleNamespace(topk_config=SimpleNamespace(scoring_func="sigmoid")),
+                topk=SimpleNamespace(
+                    topk_config=SimpleNamespace(scoring_func="sigmoid")
+                ),
                 _shared_expert_tp1=True,
                 num_fused_shared_experts=0,
             ),
@@ -466,7 +464,8 @@ class TestRoutingPaddingFastPath(CustomTestCase):
 class TestA5Mxfp8OutputGather(unittest.TestCase):
     def test_gathers_payload_and_scale_pairs_in_attention_rank_order(self):
         namespace = load_source(
-            ATTENTION, ("MXFP8OutputWeight", "_gather_a5_output_weight"),
+            ATTENTION,
+            ("MXFP8OutputWeight", "_gather_a5_output_weight"),
             {"NamedTuple": NamedTuple, "torch": torch},
         )
         pack = namespace["MXFP8OutputWeight"]
@@ -489,13 +488,181 @@ class TestA5Mxfp8OutputGather(unittest.TestCase):
 
         def all_gather(dst, src):
             payload = next(peer_payloads)
-            torch.testing.assert_close(src, payload[:src.shape[0]])
+            torch.testing.assert_close(src, payload[: src.shape[0]])
             dst.copy_(payload)
 
         group = SimpleNamespace(world_size=2, all_gather_into_tensor=all_gather)
         out = gather(package, group)
         torch.testing.assert_close(out.weight.view(torch.uint8), torch.cat(weights))
         torch.testing.assert_close(out.scale, torch.cat(scales))
+
+
+class TestA5OStreamSlots(unittest.TestCase):
+    """Streamed O weights reuse parity slots and count the real gathers.
+
+    The slot scheme is ported from PR #51854's streamed O-proj; these tests
+    exercise the reuse pattern, the prefetch bookkeeping and the counters on
+    CPU, where the side stream is unavailable and takes fill inline.
+    """
+
+    def setUp(self):
+        self.sends = []
+        group = SimpleNamespace(world_size=4)
+
+        def all_gather(dst, src):
+            self.sends.append(src.clone())
+            dst.copy_(torch.cat([src] * 4, dim=0))
+
+        group.all_gather_into_tensor = all_gather
+        self.group = group
+        self.ns = load_source(
+            ATTENTION,
+            (
+                "MXFP8OutputWeight",
+                "_gather_a5_output_weight",
+                "_A5_O_STREAM",
+                "_A5OStream",
+                "_a5_o_stream",
+            ),
+            {
+                "NamedTuple": NamedTuple,
+                "torch": torch,
+                "envs": SimpleNamespace(
+                    SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS=SimpleNamespace(
+                        get=lambda: 2
+                    )
+                ),
+            },
+        )
+        self.stream_cls = self.ns["_A5OStream"]
+        torch.manual_seed(29)
+
+    def take(self, stream, layer_id, weight):
+        module = SimpleNamespace(layer_id=layer_id, _a5_resident_o=None)
+        return stream.take(module, weight, self.group)
+
+    def bf16_weight(self):
+        return torch.randn(32, 16, dtype=torch.bfloat16)  # (out, local_in)
+
+    def mxfp8_weight(self):
+        pack = self.ns["MXFP8OutputWeight"]
+        return pack(
+            torch.randn(64, 2, dtype=torch.bfloat16).to(torch.float8_e4m3fn),
+            torch.randint(0, 255, (2, 2, 2), dtype=torch.uint8),
+        )
+
+    def test_double_buffering_reuses_slots_in_layer_order(self):
+        stream = self.stream_cls(2)
+        weight = self.bf16_weight()
+        packages = [self.take(stream, layer, weight) for layer in range(4)]
+        # Layers 0 and 2 share slot 0, layers 1 and 3 share slot 1.
+        self.assertIs(packages[2], packages[0])
+        self.assertIs(packages[3], packages[1])
+        self.assertIsNot(packages[1], packages[0])
+        # The reused slot still holds the rank-major full weight.
+        torch.testing.assert_close(packages[3], weight.t().repeat(4, 1))
+        self.assertEqual(
+            stream.stats,
+            {
+                "eligible_layers": 0,
+                "resident_layers": 0,
+                "resident_uses": 0,
+                "prefetch_hits": 0,
+                "prefetch_misses": 4,
+                "all_gathers": 4,
+            },
+        )
+        self.assertEqual(len(self.sends), 4)
+
+    def test_triple_buffering_keeps_three_addresses(self):
+        stream = self.stream_cls(3)
+        weight = self.bf16_weight()
+        packages = [self.take(stream, layer, weight) for layer in range(4)]
+        self.assertIs(packages[3], packages[0])
+        self.assertIsNot(packages[3], packages[1])
+        self.assertIsNot(packages[3], packages[2])
+        self.assertEqual(stream.stats["prefetch_misses"], 4)
+
+    def test_mxfp8_slots_reuse_payload_scale_and_package(self):
+        stream = self.stream_cls(2)
+        weight = self.mxfp8_weight()
+        first = self.take(stream, 0, weight)
+        second = self.take(stream, 1, weight)
+        third = self.take(stream, 2, weight)
+        self.assertIs(third, first)
+        self.assertIs(third.weight, first.weight)
+        self.assertIs(third.scale, first.scale)
+        self.assertIsNot(second.weight, first.weight)
+        torch.testing.assert_close(
+            third.weight.view(torch.uint8),
+            weight.weight.view(torch.uint8).repeat(4, 1),
+        )
+        torch.testing.assert_close(third.scale, weight.scale.repeat(4, 1, 1))
+        self.assertEqual(stream.stats["all_gathers"], 6)  # payload + scale each
+
+    def test_prefetch_hit_consumes_the_pending_slot(self):
+        stream = self.stream_cls(2)
+        weight = self.bf16_weight()
+        prefilled = stream._fill(1, weight, self.group)
+        # event=None stands in for a completed side-stream gather.
+        stream.pending = (5, 1, None)
+        got = self.take(stream, 5, weight)
+        self.assertIs(got, prefilled)
+        self.assertIsNone(stream.pending)
+        self.assertEqual(
+            (stream.stats["prefetch_hits"], stream.stats["prefetch_misses"]), (1, 0)
+        )
+        # No gather ran for this layer: the slot was prefetched.
+        self.assertEqual(stream.stats["all_gathers"], 1)
+
+    def test_a_stale_prefetch_is_settled_not_trusted(self):
+        stream = self.stream_cls(2)
+        weight = self.bf16_weight()
+        stream.pending = (5, 1, None)
+        got = self.take(stream, 6, weight)
+        self.assertIsNone(stream.pending)
+        self.assertEqual(stream.stats["prefetch_misses"], 1)
+        torch.testing.assert_close(got, weight.t().repeat(4, 1))
+
+    def test_resident_weights_take_no_slot_and_no_gather(self):
+        stream = self.stream_cls(2)
+        resident = object()
+        module = SimpleNamespace(layer_id=3, _a5_resident_o=resident)
+        self.assertIs(stream.take(module, self.bf16_weight(), self.group), resident)
+        self.assertEqual(
+            (stream.stats["resident_uses"], stream.stats["all_gathers"]), (1, 0)
+        )
+        self.assertEqual(len(self.sends), 0)
+
+    def test_zero_depth_keeps_the_legacy_per_forward_buffers(self):
+        stream = self.stream_cls(0)
+        weight = self.bf16_weight()
+        first = self.take(stream, 0, weight)
+        second = self.take(stream, 2, weight)
+        self.assertIsNot(first, second)
+        torch.testing.assert_close(first, second)
+        self.assertEqual(stream.stats["prefetch_misses"], 2)
+
+    def test_after_without_a_side_stream_issues_no_prefetch(self):
+        stream = self.stream_cls(2)
+        peer = SimpleNamespace(_a5_resident_o=None, _a5_local_o_proj=self.bf16_weight())
+        stream.after(SimpleNamespace(_a5_o_stream_peer=peer))
+        self.assertIsNone(stream.pending)
+        stream.after(SimpleNamespace(_a5_o_stream_peer=None))
+        stream.after(
+            SimpleNamespace(
+                _a5_o_stream_peer=SimpleNamespace(
+                    _a5_resident_o=object(), _a5_local_o_proj=self.bf16_weight()
+                )
+            )
+        )
+        self.assertEqual(len(self.sends), 0)
+
+    def test_invalid_buffer_depth_is_rejected(self):
+        for depth in (1, 4, -1):
+            with self.subTest(depth=depth):
+                with self.assertRaisesRegex(ValueError, "O_STREAM_BUFFERS"):
+                    self.stream_cls(depth)
 
 
 if __name__ == "__main__":
