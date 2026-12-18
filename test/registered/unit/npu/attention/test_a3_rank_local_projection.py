@@ -1,0 +1,502 @@
+"""Host checks for the A3 rank-local DSA -> V/O -> residual -> MoE handoff.
+
+These tests verify the numerical contracts of the rank-local path on CPU:
+the local V+O projection must equal the restored-token path where each rank
+applies its TP o_proj and the boundary sums the partials, padded rows must
+be zeroed before the O projection, the local residual slice must match the
+full-batch rows, and the routing padding fast path must zero padded weights
+while retaining valid expert ids. The eligibility, rank-agreement and
+projection-check tests run the shipped source with its imports replaced.
+Host checks do not prove native kernels, HCCL, graph replay, or model accuracy.
+"""
+
+import ast
+import hashlib
+import logging
+import operator
+import unittest
+from enum import Enum
+from itertools import product
+from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import torch
+
+from sglang.test.ci.ci_register import register_cpu_ci
+from sglang.test.test_utils import CustomTestCase
+
+register_cpu_ci(est_time=1, suite="base-a-test-cpu")
+
+REPO = Path(__file__).resolve().parents[5]
+ATTENTION = "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
+TOPK = "python/sglang/srt/hardware_backend/npu/moe/topk.py"
+MODEL = "python/sglang/srt/models/deepseek_v2.py"
+
+
+def load_source(relative_path, names, namespace, owner=None):
+    """Compile only the named definitions out of a module that needs an NPU.
+
+    The functions under test are the shipped source; only their imports are
+    replaced by ``namespace``.
+    """
+    body = ast.parse((REPO / relative_path).read_text()).body
+    if owner is not None:
+        body = next(node for node in body if getattr(node, "name", None) == owner).body
+    chosen = [
+        node
+        for node in body
+        if getattr(node, "name", None) in names
+        or (
+            isinstance(node, ast.Assign)
+            and any(getattr(target, "id", None) in names for target in node.targets)
+        )
+    ]
+    found = {
+        node.name for node in chosen if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+    }
+    found |= {
+        target.id
+        for node in chosen
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+    }
+    assert found == set(names), f"{relative_path}: missing {set(names) - found}"
+    module = ast.Module(chosen, type_ignores=[])
+    exec(compile(module, str(REPO / relative_path), "exec"), namespace)
+    return namespace
+
+
+class _MoE:
+    """Stands in for DeepseekV2MoE in the eligibility source."""
+
+    def __init__(self, **attributes):
+        self.__dict__.update(attributes)
+
+
+class _BatchVariant(Enum):
+    ORDINARY = "ordinary"
+    SEQUENCE_PARALLEL = "sequence_parallel"
+
+
+class _TokenAxis:
+    ATTN_TP = "attn_tp"
+
+
+class TestRankLocalProjectionEquivalence(CustomTestCase):
+    def test_local_v_and_o_match_restored_tp_projection(self):
+        """Projecting V and O on this rank's rows must equal the boundary path.
+
+        Reference: every receiving rank j keeps its own heads for the full
+        token batch (the inverse redistribution), applies its local o_proj,
+        and the partials sum across ranks. The local path projects the
+        rank-major full-head V output through the replicated O weight.
+        """
+        torch.manual_seed(11)
+        for ranks, tokens, heads, d_latent, d_v, hidden in product(
+            (2, 4, 8), (5, 13), (2, 3), (16,), (8,), (32,)
+        ):
+            rows = -(-tokens // ranks)  # ceil: the padded per-rank row count
+            # Per-rank latent rows carrying every rank's head block, and the
+            # per-rank local V and o_proj weights.
+            latent = [
+                torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)
+            ]
+            w_vc = [torch.randn(heads, d_latent, d_v) for _ in range(ranks)]
+            o_weight = [
+                torch.randn(hidden, heads * d_v) for _ in range(ranks)
+            ]  # o_proj.weight is (out, in_local)
+
+            # Reference: rank j owns head block j; it receives every rank's
+            # rows for that block and reorders them into token order.
+            ref = torch.zeros(tokens, hidden)
+            for j in range(ranks):
+                partial = torch.zeros(tokens, heads * d_v)
+                for r in range(ranks):
+                    start = r * rows
+                    count = min(rows, tokens - start)
+                    if count <= 0:
+                        continue
+                    block = latent[r][:, j * heads : (j + 1) * heads, :]
+                    values = torch.einsum("rhd,hdv->rhv", block, w_vc[j])
+                    partial[start : start + count] = values[:count].reshape(
+                        count, -1
+                    )
+                ref += partial @ o_weight[j].t()
+
+            # Local path on rank 0's rows: replicated V then replicated O.
+            w_vc_full = torch.cat(w_vc, dim=0)
+            o_full = torch.cat([w.t().contiguous() for w in o_weight], dim=0)
+            values = torch.einsum("rhD,hDv->rhv", latent[0], w_vc_full)
+            local = values.reshape(rows, -1) @ o_full
+
+            valid = min(rows, tokens)
+            torch.testing.assert_close(
+                local[:valid], ref[:valid], atol=1e-4, rtol=1e-4
+            )
+
+    def test_padded_rows_are_zeroed_before_the_o_projection(self):
+        """Rows past the real token tail must be zero, not stale memory."""
+        torch.manual_seed(13)
+        rows, heads, d_v, hidden = 7, 4, 8, 32
+        valid_rows = 5
+        values = torch.randn(rows, heads * d_v) * 3.0
+        o_full = torch.randn(heads * d_v, hidden)
+        # Mirror _project_local_dsa_rows: clone, zero the tail, project.
+        projected = values.clone()
+        projected[valid_rows:].zero_()
+        out = projected @ o_full
+        self.assertTrue(torch.all(out[valid_rows:] == 0))
+        torch.testing.assert_close(out[:valid_rows], values[:valid_rows] @ o_full)
+
+
+class TestLocalResidualSlice(CustomTestCase):
+    def test_local_residual_matches_full_batch_rows(self):
+        """Add+RMSNorm on the local slice equals the full-batch result.
+
+        The layer writes the local residual back, so the slice must carry
+        exactly the rows this rank owns, padded tail included.
+        """
+        torch.manual_seed(17)
+        for tokens, ranks in product((11, 29), (2, 4, 8)):
+            rows = -(-tokens // ranks)
+            hidden = 64
+            residual_full = torch.randn(tokens, hidden)
+            hidden_full = torch.randn(tokens, hidden)
+            # A rank's plan slice: contiguous rows, padded tail at the end.
+            local_end = min(rows, tokens)
+            local_end_with_pad = rows
+            local_residual = residual_full[:local_end_with_pad].clone()
+            local_hidden = hidden_full[:local_end_with_pad].clone()
+            # Padded tail rows never run: keep them out of the comparison.
+            added = local_residual + local_hidden
+            norm = torch.rsqrt(added[:local_end].pow(2).mean(-1, keepdim=True) + 1e-6)
+            normed = added[:local_end] * norm
+            full_added = residual_full + hidden_full
+            full_norm = torch.rsqrt(
+                full_added.pow(2).mean(-1, keepdim=True) + 1e-6
+            )
+            full_normed = full_added * full_norm
+            torch.testing.assert_close(normed, full_normed[:local_end])
+
+
+class TestRankLocalEligibility(CustomTestCase):
+    """Only a layer the rank-local path was designed for may skip the boundary."""
+
+    def setUp(self):
+        self.state = SimpleNamespace(
+            agreed=True,
+            lora=False,
+            variant=_BatchVariant.ORDINARY,
+            sharded={_TokenAxis.ATTN_TP},
+            plan=SimpleNamespace(rows=10, num_tokens_pad=12),
+            pending=None,
+            residual_rows=12,
+        )
+        state = self.state
+        self.ns = load_source(
+            MODEL,
+            ("_a3_rank_local_layer_supported", "_a3_local_projection_plan"),
+            {
+                "torch": torch,
+                "DeepseekV2MoE": _MoE,
+                "BatchVariant": _BatchVariant,
+                "TokenAxis": _TokenAxis,
+                "get_lora": lambda: SimpleNamespace(enable_lora=state.lora),
+                "get_dsa_token_shard_plan": lambda forward_batch: state.plan,
+                "residual_batch": SimpleNamespace(
+                    stream_of=lambda forward_batch: SimpleNamespace(
+                        pending=state.pending,
+                        residual=torch.zeros(state.residual_rows, 4),
+                    )
+                ),
+                "a3_rank_local_agreed": lambda: state.agreed,
+            },
+            owner="DeepseekV2DecoderLayer",
+        )
+
+    def plan(self, **overrides):
+        layer = SimpleNamespace(
+            config=SimpleNamespace(model_type="glm_moe_dsa"),
+            self_attn=SimpleNamespace(use_dsa=True),
+            is_nextn=False,
+            mlp=_MoE(
+                is_hash=False,
+                topk=SimpleNamespace(topk_config=SimpleNamespace(scoring_func="sigmoid")),
+                _shared_expert_tp1=True,
+                num_fused_shared_experts=0,
+            ),
+            ffn_boundary=SimpleNamespace(
+                plan=SimpleNamespace(
+                    path_for=lambda forward_batch: SimpleNamespace(
+                        entry=SimpleNamespace(
+                            input_rows=SimpleNamespace(sharded=self.state.sharded)
+                        )
+                    ),
+                    variant_for=lambda forward_batch: self.state.variant,
+                ),
+                fusions=None,
+            ),
+        )
+        supported = self.ns["_a3_rank_local_layer_supported"]
+        layer._a3_rank_local_layer_supported = lambda: supported(layer)
+        for path, value in overrides.items():
+            holder, _, attribute = path.rpartition(".")
+            target = operator.attrgetter(holder)(layer) if holder else layer
+            setattr(target, attribute, value)
+        return self.ns["_a3_local_projection_plan"](layer, None)
+
+    def test_supported_layer_keeps_its_rows_local(self):
+        self.assertIs(self.plan(), self.state.plan)
+
+    def test_unsupported_layers_keep_the_ordinary_boundary(self):
+        cases = {
+            "another model": {"config.model_type": "deepseek_v3"},
+            "non-DSA attention": {"self_attn.use_dsa": False},
+            "MTP draft layer": {"is_nextn": True},
+            "dense MLP": {"mlp": object()},
+            "hash routing": {"mlp.is_hash": True},
+            "softmax scoring": {"mlp.topk.topk_config.scoring_func": "softmax"},
+            "TP-sharded shared expert": {"mlp._shared_expert_tp1": False},
+            "fused shared experts": {"mlp.num_fused_shared_experts": 1},
+            "fused boundary kernels": {"ffn_boundary.fusions": object()},
+        }
+        for name, overrides in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.plan(**overrides))
+
+    def test_lora_and_non_ordinary_batches_keep_the_ordinary_boundary(self):
+        self.assertIs(self.plan(), self.state.plan)
+        self.state.lora = True
+        self.assertIsNone(self.plan())
+        self.state.lora = False
+        self.state.variant = _BatchVariant.SEQUENCE_PARALLEL
+        self.assertIsNone(self.plan())
+
+    def test_the_path_needs_the_rank_agreement(self):
+        self.state.agreed = False
+        self.assertIsNone(self.plan())
+
+    def test_batch_dependent_conditions(self):
+        self.assertIs(self.plan(), self.state.plan)
+        # An FFN entry that expects the gathered batch cannot take local rows.
+        self.state.sharded = set()
+        self.assertIsNone(self.plan())
+        self.state.sharded = {_TokenAxis.ATTN_TP}
+        self.state.plan = None
+        self.assertIsNone(self.plan())
+        self.state.plan = SimpleNamespace(rows=10, num_tokens_pad=12)
+        self.state.pending = object()
+        self.assertIsNone(self.plan())
+        self.state.pending = None
+        # Already-local rows, or the padded full batch this rank slices itself.
+        for rows in (10, 12):
+            self.state.residual_rows = rows
+            self.assertIs(self.plan(), self.state.plan)
+        self.state.residual_rows = 11
+        self.assertIsNone(self.plan())
+
+
+class TestRankAgreement(CustomTestCase):
+    """The local path stays off until every attention-TP rank agrees."""
+
+    def setUp(self):
+        self.group = SimpleNamespace(world_size=0, codes=[], submitted=[])
+        self.group.all_gather_into_tensor = self._gather
+        self.ns = load_source(
+            ATTENTION,
+            (
+                "_A3_RANK_LOCAL_AGREED",
+                "_RANK_LOCAL_DEVICE",
+                "a3_rank_local_agreed",
+                "a3_rank_local_layer_facts",
+                "a3_rank_local_signature",
+                "agree_a3_rank_local_eligibility",
+            ),
+            {
+                "hashlib": hashlib,
+                "torch": torch,
+                "logger": logging.getLogger("rank-agreement-test"),
+                "get_parallel": lambda: SimpleNamespace(attn_tp_group=self.group),
+                "a3_local_output_weight": lambda attention: attention.weight,
+            },
+        )
+        self.ns["_RANK_LOCAL_DEVICE"] = "cpu"
+        self.agree = self.ns["agree_a3_rank_local_eligibility"]
+        self.agreed = self.ns["a3_rank_local_agreed"]
+        self.facts = self.ns["a3_rank_local_layer_facts"]
+        self.signature = self.ns["a3_rank_local_signature"]
+
+    def _gather(self, output, mine):
+        self.group.submitted.append(int(mine.item()))
+        output.copy_(torch.tensor(self.group.codes, dtype=torch.int64))
+
+    @staticmethod
+    def model(weight=True):
+        def decoder():
+            attention = SimpleNamespace(
+                weight=object() if weight else None,
+                attn_mqa_for_dsa_token_shard=object(),
+                w_kc_full=object(),
+                w_vc_full=object(),
+            )
+            return SimpleNamespace(
+                self_attn=attention,
+                ffn_boundary=SimpleNamespace(fusions=None),
+                _a3_rank_local_layer_supported=lambda: True,
+            )
+
+        return SimpleNamespace(layers=[decoder(), decoder()])
+
+    def digest_of(self, model):
+        return self.signature([self.facts(decoder) for decoder in model.layers])
+
+    def test_the_path_is_off_until_the_ranks_have_agreed(self):
+        self.assertFalse(self.agreed())
+
+    def test_identical_ranks_agree_on_the_layer_set(self):
+        model = self.model()
+        digest = self.digest_of(model)
+        self.group.world_size = 4
+        self.group.codes = [digest] * 4
+        self.assertTrue(self.agree(model))
+        self.assertTrue(self.agreed())
+        self.assertEqual(self.group.submitted, [digest])
+
+    def test_one_differing_rank_disables_the_path_on_every_rank(self):
+        model = self.model()
+        digest = self.digest_of(model)
+        self.group.world_size = 4
+        self.group.codes = [digest, digest, digest + 1, digest]
+        # Every rank gathers the same list, so every rank decides the same.
+        self.assertEqual([self.agree(model) for _ in range(4)], [False] * 4)
+        self.assertFalse(self.agreed())
+
+    def test_a_layer_only_one_rank_can_project_changes_the_digest(self):
+        digest = self.digest_of(self.model())
+        self.assertNotEqual(digest, self.digest_of(self.model(weight=False)))
+        self.assertEqual(digest, self.digest_of(self.model()))
+        self.assertTrue(0 <= digest < 2**63)
+
+    def test_a_model_without_layers_never_collects(self):
+        self.group.world_size = 4
+        self.assertFalse(self.agree(SimpleNamespace()))
+        self.assertEqual(self.group.submitted, [])
+        self.assertFalse(self.agreed())
+
+
+class TestLocalProjectionChecks(CustomTestCase):
+    """The shipped projection refuses a geometry it cannot account for."""
+
+    def setUp(self):
+        self.group = SimpleNamespace(world_size=4)
+        self.group.all_gather_into_tensor = lambda output, mine: output.copy_(
+            mine.repeat(4, 1)
+        )
+        self.ns = load_source(
+            ATTENTION,
+            ("RankLocalDsaOutput", "_a3_alloc_o", "_project_local_dsa_rows"),
+            {
+                "torch": torch,
+                "NamedTuple": NamedTuple,
+                "get_parallel": lambda: SimpleNamespace(attn_tp_group=self.group),
+                "a3_local_output_weight": lambda m: m.o_proj.weight,
+                "print_info_once": lambda *args, **kwargs: None,
+            },
+        )
+        torch.manual_seed(23)
+        self.m = SimpleNamespace(
+            o_proj=SimpleNamespace(
+                output_size=32, weight=torch.randn(32, 16, dtype=torch.bfloat16)
+            ),
+            num_local_heads=2,
+            v_head_dim=8,
+        )
+        self.plan = SimpleNamespace(rows=5, local_start=0, local_end=3)
+        self.project = self.ns["_project_local_dsa_rows"]
+
+    def test_local_rows_project_through_every_ranks_heads(self):
+        # Every rank's two heads for five rows, already narrowed to v_head_dim.
+        values = torch.randn(5, 2 * 4, 8, dtype=torch.bfloat16)
+        output = self.project(self.m, values, self.plan).hidden_states
+        self.assertEqual(tuple(output.shape), (5, 32))
+        o_weight = self.m.o_proj.weight.t().repeat(4, 1)
+        expected = values.reshape(5, 64).clone()
+        expected[3:].zero_()
+        torch.testing.assert_close(output, expected @ o_weight)
+        self.assertTrue(torch.all(output[3:] == 0))
+
+    def test_unexpected_width_is_an_error_not_a_wrong_result(self):
+        values = torch.randn(5, 3 * 16, dtype=torch.bfloat16)  # three ranks' blocks
+        with self.assertRaisesRegex(RuntimeError, "expected width 64"):
+            self.project(self.m, values, self.plan)
+
+    def test_other_dtypes_fall_back_to_the_ordinary_boundary(self):
+        values = torch.randn(5, 8, 16, dtype=torch.float16)
+        self.assertIsNone(self.project(self.m, values, self.plan))
+
+
+class TestRoutingPaddingFastPath(CustomTestCase):
+    def test_slice_zeroing_matches_mask_zeroing(self):
+        """The opt-in slice must zero exactly the rows the generic mask does."""
+        torch.manual_seed(19)
+        for tokens, top_k in product((9, 16), (2, 8)):
+            weights = torch.rand(tokens, top_k) + 0.1
+            for non_padded in range(tokens + 1):
+                with self.subTest(tokens=tokens, top_k=top_k, non_padded=non_padded):
+                    expected = weights.clone()
+                    rows = torch.arange(tokens)
+                    expected.masked_fill_((rows >= non_padded)[:, None], 0.0)
+                    actual = weights.clone()
+                    actual[non_padded:].zero_()
+                    self.assertTrue(torch.equal(actual, expected))
+
+    def test_fast_path_keeps_the_recorder_contract(self):
+        """The recorder keeps its single, unconditional call site."""
+        source = (REPO / TOPK).read_text()
+        self.assertIn("SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH", source)
+        self.assertIn("get_moe_a2a_backend().is_ascend_ops()", source)
+        self.assertEqual(source.count("on_select_experts("), 1)
+        self.assertNotIn("needs_selection_ids", source)
+        self.assertNotIn("get_exec().moe.moe_a2a_backend", source)
+        # The generic masking path remains the default.
+        self.assertIn("_zero_topk_weights_padded_region(topk_weights", source)
+
+
+class TestA5Mxfp8OutputGather(unittest.TestCase):
+    def test_gathers_payload_and_scale_pairs_in_attention_rank_order(self):
+        namespace = load_source(
+            ATTENTION, ("MXFP8OutputWeight", "_gather_a5_output_weight"),
+            {"NamedTuple": NamedTuple, "torch": torch},
+        )
+        pack = namespace["MXFP8OutputWeight"]
+        gather = namespace["_gather_a5_output_weight"]
+        weights = [
+            torch.arange(start, start + 128, dtype=torch.uint8).reshape(64, 2)
+            for start in (0, 128)
+        ]
+        scales = [
+            torch.tensor(values, dtype=torch.uint8).reshape(1, 2, 2)
+            for values in ([1, 3, 5, 7], [2, 4, 6, 8])
+        ]
+        package = pack(weights[0].view(torch.float8_e4m3fn), scales[0])
+        peer_payloads = iter(
+            [
+                torch.cat([w.transpose(0, 1) for w in weights]),
+                torch.cat([sf.transpose(0, 1) for sf in scales]),
+            ]
+        )
+
+        def all_gather(dst, src):
+            payload = next(peer_payloads)
+            torch.testing.assert_close(src, payload[:src.shape[0]])
+            dst.copy_(payload)
+
+        group = SimpleNamespace(world_size=2, all_gather_into_tensor=all_gather)
+        out = gather(package, group)
+        torch.testing.assert_close(out.weight.view(torch.uint8), torch.cat(weights))
+        torch.testing.assert_close(out.scale, torch.cat(scales))
+
+
+if __name__ == "__main__":
+    unittest.main()

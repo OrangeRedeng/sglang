@@ -1480,6 +1480,25 @@ class Envs:
     # DCP extend on NPU: above this many new tokens the prefix KV is gathered
     # whatever the bytes say, as the query path's fp32 merge grows with them.
     SGLANG_NPU_DCP_EXTEND_QUERY_GATHER_MAX_TOKENS = EnvInt(4096)
+    SGLANG_NPU_DCP_PACKED_PREFETCH = EnvBool(False)
+    SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A = EnvBool(False)
+    # Rank-local DSA -> V/O -> residual/RMSNorm -> MoE handoff on A3: keep the
+    # attention output on this rank's token rows and let the ascend_ops
+    # MegaMoE dispatcher consume the attention-TP-sliced input directly.
+    SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS = EnvBool(False)
+    # Project V (and O, when eligible) on rank-local rows instead of restoring
+    # full token order after the sparse attention.
+    SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION = EnvBool(False)
+    # Replicate the first N eligible sparse O projections at load time so the
+    # rank-local path does not all-gather them per forward. 0 disables.
+    SGLANG_NPU_A3_MEGAMOE_RESIDENT_O_LAYERS = EnvInt(0)
+    SGLANG_NPU_A5_MEGAMOE_LOCAL_ROWS = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_STREAM_LOCAL_PROJECTION = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_ROUTING_FAST_PATH = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_RESIDENT_O_LAYERS = EnvInt(0)
+    # Skip the separate padded-row masking kernels when the MegaMoE dispatcher
+    # tolerates valid expert ids with zero weight on padded rows.
+    SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH = EnvBool(False)
     # Enable int4x2 weights loading
     SGLANG_NPU_W4A4_NEW_PACKING = EnvBool(False)
     # Opt in to fused MHA KV writes. Disabled by default because ScatterPa

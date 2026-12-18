@@ -746,6 +746,28 @@ class DeepseekV2WeightLoaderMixin:
                         if self.model.start_layer <= layer_id < self.model.end_layer:
                             layer_ids.add(layer_id)
 
+        a5_local_projection = False
+        if _is_npu and not is_nextn:
+            from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
+                a5_local_projection_enabled,
+            )
+
+            a5_local_projection = a5_local_projection_enabled()
+        narrow_dsa = (
+            _is_npu
+            and not is_nextn
+            and (
+                envs.SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A.get()
+                or a5_local_projection
+            )
+        )
+        if narrow_dsa:
+            from sglang.srt.layers.attention.dsa.dsa_token_shard import (
+                prepare_dsa_token_shard_weights,
+            )
+
+            layer_ids = sorted(layer_ids)
+
         for layer_id in layer_ids:
             self_attn = (
                 self.model.layers[layer_id].self_attn
@@ -977,6 +999,35 @@ class DeepseekV2WeightLoaderMixin:
                 )
                 self_attn.w_vc = bind_or_assign(self_attn.w_vc, w_vc.contiguous())
                 self_attn.use_deep_gemm_bmm = True
+
+            if narrow_dsa:
+                prepare_dsa_token_shard_weights(self_attn)
+
+        if a5_local_projection:
+            from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
+                prepare_a5_local_output_weights,
+            )
+
+            prepare_a5_local_output_weights(
+                self.model, envs.SGLANG_NPU_A5_MEGAMOE_RESIDENT_O_LAYERS.get()
+            )
+        elif (
+            narrow_dsa
+            and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+            and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+        ):
+            from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
+                agree_a3_rank_local_eligibility,
+                prepare_a3_resident_o,
+            )
+
+            # One collective per rank at load. A rank may only skip the
+            # attention-TP boundary when every rank in the group skips it on
+            # the same layer, so the path stays off until the ranks agree.
+            if agree_a3_rank_local_eligibility(self.model):
+                prepare_a3_resident_o(
+                    self.model, envs.SGLANG_NPU_A3_MEGAMOE_RESIDENT_O_LAYERS.get()
+                )
 
     @classmethod
     def generate_weight_name_filter(cls, logical_experts_map: Dict[int, List[int]]):
