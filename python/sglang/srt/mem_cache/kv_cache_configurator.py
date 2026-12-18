@@ -3712,6 +3712,18 @@ class KVCacheConfigurator:
         )
 
         slack_gb = pre_model_load_memory * (1 - get_schedule().mem_fraction_static)
+        if self.device == "npu" and not self.is_draft_worker:
+            from sglang.srt.hardware_backend.npu.moe.mega_moe import (
+                unallocated_arch35_workspace_gib,
+            )
+
+            # The native provider registers this workspace after the KV memory probe.
+            workspace_gib = unallocated_arch35_workspace_gib()
+            if workspace_gib:
+                slack_gb += workspace_gib
+                logger.info(
+                    "NPU Arch35 MegaMoE workspace reserve: %d GiB", workspace_gib
+                )
         if (
             self.device == "npu"
             and not self.is_draft_worker
