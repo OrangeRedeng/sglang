@@ -1491,6 +1491,10 @@ class Envs:
     # Replicate the first N eligible sparse O projections at load time so the
     # rank-local path does not all-gather them per forward. 0 disables.
     SGLANG_NPU_A3_MEGAMOE_RESIDENT_O_LAYERS = EnvInt(0)
+    SGLANG_NPU_A5_MEGAMOE_LOCAL_ROWS = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_STREAM_LOCAL_PROJECTION = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_ROUTING_FAST_PATH = EnvBool(False)
+    SGLANG_NPU_A5_MEGAMOE_RESIDENT_O_LAYERS = EnvInt(0)
     # Skip the separate padded-row masking kernels when the MegaMoE dispatcher
     # tolerates valid expert ids with zero weight on padded rows.
     SGLANG_NPU_A3_MEGAMOE_ROUTING_PADDING_FAST_PATH = EnvBool(False)

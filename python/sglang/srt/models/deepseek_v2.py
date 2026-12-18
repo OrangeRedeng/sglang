@@ -3329,7 +3329,10 @@ class DeepseekV2DecoderLayer(nn.Module):
         stream must carry the current batch, and the token-shard plan must
         describe this rank's slice.
         """
-        if not a3_rank_local_agreed() or not self._a3_rank_local_layer_supported():
+        if (
+            getattr(self.self_attn, "_a5_local_o_proj", None) is None
+            and not a3_rank_local_agreed()
+        ) or not self._a3_rank_local_layer_supported():
             return None
         if (
             get_lora().enable_lora
@@ -3389,11 +3392,17 @@ class DeepseekV2DecoderLayer(nn.Module):
         )
 
         local_plan = None
+        a5_local_projection = getattr(self.self_attn, "_a5_local_o_proj", None) is not None
         if (
             _is_npu
-            and envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
-            and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
             and captured_last_layer_outputs is None
+            and (
+                a5_local_projection
+                or (
+                    envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+                    and envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+                )
+            )
         ):
             local_plan = self._a3_local_projection_plan(forward_batch)
         # Only this scope may receive a RankLocalDsaOutput from the attention
@@ -3433,6 +3442,7 @@ class DeepseekV2DecoderLayer(nn.Module):
                 forward_batch, next_full_attention_layer_id
             )
 
+        compact_rows = None
         if local_plan is not None and isinstance(
             hidden_states, RankLocalDsaOutput
         ):
@@ -3442,6 +3452,9 @@ class DeepseekV2DecoderLayer(nn.Module):
             hidden_states = self._apply_a3_local_residual(
                 hidden_states.hidden_states, forward_batch, local_plan
             )
+            if a5_local_projection and envs.SGLANG_NPU_A5_MEGAMOE_ROUTING_FAST_PATH.get():
+                compact_rows = max(0, local_plan.local_end - local_plan.local_start)
+                hidden_states = hidden_states[:compact_rows]
         else:
             hidden_states = self.attn_boundary.finish(
                 hidden_states, forward_batch
@@ -3454,7 +3467,8 @@ class DeepseekV2DecoderLayer(nn.Module):
             gemm_output_zero_allocator = None
 
         if (
-            isinstance(self.mlp, DeepseekV2MoE)
+            compact_rows is None
+            and isinstance(self.mlp, DeepseekV2MoE)
             and not self.mlp.experts.moe_runner_config.inplace
             and not torch.compiler.is_compiling()
             # A deferred MoE finalize handoff from the previous layer is no buffer.
@@ -3472,6 +3486,9 @@ class DeepseekV2DecoderLayer(nn.Module):
                 forward_batch,
                 gemm_output_zero_allocator,
             )
+        if compact_rows is not None and compact_rows < local_plan.rows:
+            # The FFN exit and residual stream retain the padded token layout.
+            hidden_states = F.pad(hidden_states, (0, 0, 0, local_plan.rows - compact_rows))
         hidden_states = ffn_exit.finish(hidden_states)
 
         if self.prefetch_kv_after_mlp:

@@ -47,7 +47,7 @@ from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.model_executor.runner_utils.prefill_graph import (
     is_in_prefill_graph_scope,
 )
-from sglang.srt.runtime_context import get_disagg
+from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
 from sglang.srt.utils import print_info_once
 
@@ -574,6 +574,152 @@ def prepare_a3_resident_o(model, layers: int) -> None:
             break
 
 
+class MXFP8OutputWeight(NamedTuple):
+    weight: torch.Tensor
+    scale: torch.Tensor
+
+
+def a5_local_projection_enabled() -> bool:
+    from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
+
+    return (
+        envs.SGLANG_NPU_A5_MEGAMOE_LOCAL_ROWS.get()
+        and envs.SGLANG_NPU_A5_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+        and is_npu_arch35()
+    )
+
+
+def _a5_local_output_weight(m):
+    from sglang.srt.hardware_backend.npu.utils import NPUACLFormat, npu_format_cast
+    from sglang.srt.layers.quantization.modelslim.schemes.modelslim_mxfp8 import (
+        MXFP8_BLOCK_SIZE,
+        ModelSlimMXFP8Scheme,
+    )
+    from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+
+    projection = m.o_proj
+    weight = getattr(projection, "weight", None)
+    if (
+        weight is None
+        or weight.device.type != "npu"
+        or projection.bias is not None
+        or m.w_vc is None
+        or m.w_vc.dtype != torch.bfloat16
+        or m.w_vc.shape != (m.num_local_heads, m.kv_lora_rank, m.v_head_dim)
+    ):
+        return None
+
+    width = m.num_local_heads * m.v_head_dim
+    weight_format = torch.ops.npu.get_npu_format(weight)
+    if (
+        isinstance(projection.quant_method, UnquantizedLinearMethod)
+        and weight.dtype == torch.bfloat16
+        and weight.shape == (projection.output_size, width)
+    ):
+        if weight_format == NPUACLFormat.ACL_FORMAT_FRACTAL_NZ:
+            weight = npu_format_cast(weight, NPUACLFormat.ACL_FORMAT_ND)
+        if torch.ops.npu.get_npu_format(weight) == NPUACLFormat.ACL_FORMAT_ND:
+            return weight
+        return None
+
+    pair_width = 2 * MXFP8_BLOCK_SIZE
+    scale = getattr(projection, "weight_scale_inv", None)
+    if (
+        isinstance(getattr(projection, "scheme", None), ModelSlimMXFP8Scheme)
+        and not getattr(projection, "mxfp8_tp_padding", None)
+        and weight_format == NPUACLFormat.ACL_FORMAT_ND
+        and weight.dtype == torch.float8_e4m3fn
+        and weight.shape == (width, projection.output_size)
+        and width % pair_width == 0
+        and scale is not None
+        and scale.device == weight.device
+        and scale.dtype == torch.uint8
+        and scale.shape == (width // pair_width, projection.output_size, 2)
+    ):
+        return MXFP8OutputWeight(weight, scale)
+    return None
+
+
+def _gather_a5_output_weight(weight, group):
+    if isinstance(weight, MXFP8OutputWeight):
+        full = []
+        for shard in weight:
+            # Gather bytes, then concatenate the input columns and scale pairs
+            # in the same rank order as the narrow attention head blocks.
+            send = shard.transpose(0, 1).contiguous().view(torch.uint8)
+            gathered = send.new_empty((group.world_size * send.shape[0], *send.shape[1:]))
+            group.all_gather_into_tensor(gathered, send)
+            merged = gathered.reshape(group.world_size, *send.shape)
+            full.append(merged.transpose(0, 1).flatten(1, 2).transpose(0, 1).view(shard.dtype))
+        return MXFP8OutputWeight(*full)
+
+    full, shard = _a3_alloc_o(weight, group)
+    group.all_gather_into_tensor(full, shard)
+    return full
+
+
+def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
+    from sglang.srt.layers.moe.utils import get_moe_a2a_backend, get_moe_ascend_ops_config
+
+    if resident_layers < 0:
+        raise ValueError("A5 resident O layer count must be nonnegative")
+    parallel = get_parallel()
+    group = parallel.attn_tp_group
+    if (
+        parallel.attn_tp_size <= 1
+        or parallel.pp_size != 1
+        or parallel.attn_dp_size != 1
+        or parallel.attn_cp_size != 1
+        or not parallel.dcp_enabled
+        or parallel.attn_tp_size != parallel.dcp_size
+        or parallel.attn_tp_size != parallel.moe_ep_size
+        or parallel.moe_tp_size != 1
+        or parallel.moe_ep_group.ranks != group.ranks
+        or not get_moe_a2a_backend().is_ascend_ops()
+        or get_moe_ascend_ops_config().prefill != "fused_op"
+    ):
+        return
+
+    weights = []
+    facts = []
+    for decoder in model.layers:
+        attention = decoder.self_attn
+        weight = None
+        if (
+            decoder._a3_rank_local_layer_supported()
+            and getattr(attention, "attn_mqa_for_dsa_token_shard", None) is not None
+            and getattr(attention, "w_kc_full", None) is not None
+            and getattr(attention, "w_vc_full", None) is not None
+            and decoder.ffn_boundary.fusions is None
+        ):
+            weight = _a5_local_output_weight(attention)
+        if isinstance(weight, MXFP8OutputWeight):
+            fact = ("mxfp8", tuple(weight.weight.shape), tuple(weight.scale.shape))
+        elif weight is not None:
+            fact = ("bf16", tuple(weight.shape))
+        else:
+            fact = None
+        weights.append(weight)
+        facts.append(fact)
+
+    if any(peer != facts for peer in group.all_gather_object(facts)):
+        logger.warning("A5 rank-local DSA disabled because attention-TP layouts differ")
+        return
+
+    for decoder, weight in zip(model.layers, weights, strict=True):
+        if weight is None:
+            continue
+        attention = decoder.self_attn
+        attention._a5_local_o_proj = weight
+        if resident_layers:
+            attention._a5_resident_o = _gather_a5_output_weight(weight, group)
+            resident_layers -= 1
+        if weight is not attention.o_proj.weight or hasattr(attention, "_a5_resident_o"):
+            attention.o_proj._derived_weight_cache_error = (
+                "Restart with A5 rank-local O disabled before updating weights."
+            )
+
+
 def _project_local_dsa_rows(m, values, plan):
     """Project the full-head V output through the replicated O weight.
 
@@ -582,7 +728,8 @@ def _project_local_dsa_rows(m, values, plan):
     token tail are zeroed: the sparse operator only writes real queries and
     the untouched memory can be NaN.
     """
-    weight = a3_local_output_weight(m)
+    a5_weight = getattr(m, "_a5_local_o_proj", None)
+    weight = a3_local_output_weight(m) if a5_weight is None else a5_weight
     if weight is None or values.dtype != torch.bfloat16:
         return None
 
@@ -593,14 +740,22 @@ def _project_local_dsa_rows(m, values, plan):
     # the projection would be silently wrong on every rank. The check follows
     # the weight gather so every rank issues the same collective first.
     width = m.num_local_heads * group.world_size * m.v_head_dim
-    o_weight = getattr(m, "_a3_resident_o", None)
-    if o_weight is None:
-        o_weight, shard = _a3_alloc_o(weight, group)
-        group.all_gather_into_tensor(o_weight, shard)
-    if values.shape[1] != width or o_weight.shape != (width, m.o_proj.output_size):
+    if a5_weight is None:
+        o_weight = getattr(m, "_a3_resident_o", None)
+        if o_weight is None:
+            o_weight, shard = _a3_alloc_o(weight, group)
+            group.all_gather_into_tensor(o_weight, shard)
+    else:
+        o_weight = getattr(m, "_a5_resident_o", None)
+        if o_weight is None:
+            o_weight = _gather_a5_output_weight(weight, group)
+
+    quantized_o = a5_weight is not None and isinstance(o_weight, MXFP8OutputWeight)
+    o_shape = o_weight.weight.shape if quantized_o else o_weight.shape
+    if values.shape[1] != width or o_shape != (width, m.o_proj.output_size):
         raise RuntimeError(
-            "A3 rank-local O projection got values "
-            f"{tuple(values.shape)} and weight {tuple(o_weight.shape)} for "
+            "Rank-local O projection got values "
+            f"{tuple(values.shape)} and weight {tuple(o_shape)} for "
             f"{plan.rows} rows; expected width {width} ({m.num_local_heads} "
             f"local heads x {group.world_size} ranks x {m.v_head_dim}) and "
             f"output width {m.o_proj.output_size}"
@@ -609,7 +764,14 @@ def _project_local_dsa_rows(m, values, plan):
     if valid_rows < plan.rows:
         values = values.clone()
         values[valid_rows:].zero_()
-    output = values @ o_weight
+    if quantized_o:
+        from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
+            npu_w8a8_mxfp8_linear,
+        )
+
+        output = npu_w8a8_mxfp8_linear(values, o_weight.weight, [], o_weight.scale)
+    else:
+        output = values @ o_weight
     print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
     return RankLocalDsaOutput(output)
 

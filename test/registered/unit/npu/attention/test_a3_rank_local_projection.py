@@ -22,15 +22,14 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import torch
+
 from sglang.test.ci.ci_register import register_cpu_ci
 from sglang.test.test_utils import CustomTestCase
 
 register_cpu_ci(est_time=1, suite="base-a-test-cpu")
 
 REPO = Path(__file__).resolve().parents[5]
-ATTENTION = (
-    "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
-)
+ATTENTION = "python/sglang/srt/hardware_backend/npu/modules/deepseek_v2_attention_mla_npu.py"
 TOPK = "python/sglang/srt/hardware_backend/npu/moe/topk.py"
 MODEL = "python/sglang/srt/models/deepseek_v2.py"
 
@@ -54,9 +53,7 @@ def load_source(relative_path, names, namespace, owner=None):
         )
     ]
     found = {
-        node.name
-        for node in chosen
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+        node.name for node in chosen if isinstance(node, (ast.FunctionDef, ast.ClassDef))
     }
     found |= {
         target.id
@@ -102,7 +99,9 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
             rows = -(-tokens // ranks)  # ceil: the padded per-rank row count
             # Per-rank latent rows carrying every rank's head block, and the
             # per-rank local V and o_proj weights.
-            latent = [torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)]
+            latent = [
+                torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)
+            ]
             w_vc = [torch.randn(heads, d_latent, d_v) for _ in range(ranks)]
             o_weight = [
                 torch.randn(hidden, heads * d_v) for _ in range(ranks)
@@ -120,7 +119,9 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
                         continue
                     block = latent[r][:, j * heads : (j + 1) * heads, :]
                     values = torch.einsum("rhd,hdv->rhv", block, w_vc[j])
-                    partial[start : start + count] = values[:count].reshape(count, -1)
+                    partial[start : start + count] = values[:count].reshape(
+                        count, -1
+                    )
                 ref += partial @ o_weight[j].t()
 
             # Local path on rank 0's rows: replicated V then replicated O.
@@ -130,7 +131,9 @@ class TestRankLocalProjectionEquivalence(CustomTestCase):
             local = values.reshape(rows, -1) @ o_full
 
             valid = min(rows, tokens)
-            torch.testing.assert_close(local[:valid], ref[:valid], atol=1e-4, rtol=1e-4)
+            torch.testing.assert_close(
+                local[:valid], ref[:valid], atol=1e-4, rtol=1e-4
+            )
 
     def test_padded_rows_are_zeroed_before_the_o_projection(self):
         """Rows past the real token tail must be zero, not stale memory."""
@@ -170,7 +173,9 @@ class TestLocalResidualSlice(CustomTestCase):
             norm = torch.rsqrt(added[:local_end].pow(2).mean(-1, keepdim=True) + 1e-6)
             normed = added[:local_end] * norm
             full_added = residual_full + hidden_full
-            full_norm = torch.rsqrt(full_added.pow(2).mean(-1, keepdim=True) + 1e-6)
+            full_norm = torch.rsqrt(
+                full_added.pow(2).mean(-1, keepdim=True) + 1e-6
+            )
             full_normed = full_added * full_norm
             torch.testing.assert_close(normed, full_normed[:local_end])
 
@@ -217,9 +222,7 @@ class TestRankLocalEligibility(CustomTestCase):
             is_nextn=False,
             mlp=_MoE(
                 is_hash=False,
-                topk=SimpleNamespace(
-                    topk_config=SimpleNamespace(scoring_func="sigmoid")
-                ),
+                topk=SimpleNamespace(topk_config=SimpleNamespace(scoring_func="sigmoid")),
                 _shared_expert_tp1=True,
                 num_fused_shared_experts=0,
             ),
@@ -458,6 +461,41 @@ class TestRoutingPaddingFastPath(CustomTestCase):
         self.assertNotIn("get_exec().moe.moe_a2a_backend", source)
         # The generic masking path remains the default.
         self.assertIn("_zero_topk_weights_padded_region(topk_weights", source)
+
+
+class TestA5Mxfp8OutputGather(unittest.TestCase):
+    def test_gathers_payload_and_scale_pairs_in_attention_rank_order(self):
+        namespace = load_source(
+            ATTENTION, ("MXFP8OutputWeight", "_gather_a5_output_weight"),
+            {"NamedTuple": NamedTuple, "torch": torch},
+        )
+        pack = namespace["MXFP8OutputWeight"]
+        gather = namespace["_gather_a5_output_weight"]
+        weights = [
+            torch.arange(start, start + 128, dtype=torch.uint8).reshape(64, 2)
+            for start in (0, 128)
+        ]
+        scales = [
+            torch.tensor(values, dtype=torch.uint8).reshape(1, 2, 2)
+            for values in ([1, 3, 5, 7], [2, 4, 6, 8])
+        ]
+        package = pack(weights[0].view(torch.float8_e4m3fn), scales[0])
+        peer_payloads = iter(
+            [
+                torch.cat([w.transpose(0, 1) for w in weights]),
+                torch.cat([sf.transpose(0, 1) for sf in scales]),
+            ]
+        )
+
+        def all_gather(dst, src):
+            payload = next(peer_payloads)
+            torch.testing.assert_close(src, payload[:src.shape[0]])
+            dst.copy_(payload)
+
+        group = SimpleNamespace(world_size=2, all_gather_into_tensor=all_gather)
+        out = gather(package, group)
+        torch.testing.assert_close(out.weight.view(torch.uint8), torch.cat(weights))
+        torch.testing.assert_close(out.scale, torch.cat(scales))
 
 
 if __name__ == "__main__":
