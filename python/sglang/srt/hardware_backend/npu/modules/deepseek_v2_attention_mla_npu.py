@@ -1,6 +1,8 @@
+import hashlib
+import logging
 import os
 from dataclasses import fields
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple
 
 import torch
 from sgl_kernel_npu.operators.matmul import batch_matmul_transpose
@@ -49,8 +51,13 @@ from sglang.srt.layers.moe.utils import (
     is_tbo_enabled,
 )
 from sglang.srt.model_executor.forward_context import get_token_to_kv_pool
+from sglang.srt.model_executor.forward_mode import ForwardMode
+from sglang.srt.model_executor.runner_utils.prefill_graph import (
+    is_in_prefill_graph_scope,
+)
 from sglang.srt.runtime_context import get_disagg, get_parallel
 from sglang.srt.state_capturer.indexer_topk import maybe_capture_indexer_topk
+from sglang.srt.utils import print_info_once
 
 if TYPE_CHECKING:
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -405,6 +412,217 @@ def forward_mla_core_npu(
 
 
 # region DSA
+class _NarrowDsaQuery(NamedTuple):
+    latent: torch.Tensor
+    original_rows: int
+
+
+class RankLocalDsaOutput(NamedTuple):
+    """Attention output kept on this rank's token rows with full hidden size.
+
+    The FFN boundary consumes it with ``moe_input_attn_tp_sliced`` set, so the
+    MegaMoE dispatcher receives each rank's local rows without the reverse
+    token redistribution.
+    """
+
+    hidden_states: torch.Tensor
+
+
+def a3_local_output_weight(m):
+    """The BF16 ND o_proj weight when it can back a rank-local O projection."""
+    from sglang.srt.hardware_backend.npu.utils import NPUACLFormat
+    from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+
+    weight = getattr(m.o_proj, "weight", None)
+    if (
+        weight is None
+        or weight.device.type != "npu"
+        or not isinstance(m.o_proj.quant_method, UnquantizedLinearMethod)
+        or m.o_proj.bias is not None
+        or weight.dtype != torch.bfloat16
+        or m.w_vc is None
+        or m.w_vc.dtype != torch.bfloat16
+        or weight.shape != (m.o_proj.output_size, m.num_local_heads * m.v_head_dim)
+        or m.w_vc.shape != (m.num_local_heads, m.kv_lora_rank, m.v_head_dim)
+        or torch.ops.npu.get_npu_format(weight) != NPUACLFormat.ACL_FORMAT_ND
+    ):
+        return None
+
+    return weight
+
+
+_A3_RANK_LOCAL_AGREED = None
+_RANK_LOCAL_DEVICE = "npu"
+logger = logging.getLogger(__name__)
+
+
+def a3_rank_local_agreed() -> bool:
+    """Whether every attention-TP rank agreed on the rank-local layer set.
+
+    False until ``agree_a3_rank_local_eligibility`` passed at load time, so
+    the path cannot run on a rank whose peers classify the layers differently.
+    """
+    return _A3_RANK_LOCAL_AGREED is True
+
+
+def a3_rank_local_layer_facts(decoder) -> tuple:
+    """The inputs to one layer's rank-local decision, compared across ranks."""
+    attention = decoder.self_attn
+    return (
+        bool(decoder._a3_rank_local_layer_supported()),
+        a3_local_output_weight(attention) is not None,
+        getattr(attention, "attn_mqa_for_dsa_token_shard", None) is not None,
+        getattr(attention, "w_kc_full", None) is not None,
+        getattr(attention, "w_vc_full", None) is not None,
+        getattr(decoder.ffn_boundary, "fusions", None) is None,
+    )
+
+
+def a3_rank_local_signature(facts) -> int:
+    """A stable digest of the layer facts that fits a signed 64-bit collective."""
+    return int.from_bytes(hashlib.sha256(repr(facts).encode()).digest()[:7], "big")
+
+
+def agree_a3_rank_local_eligibility(model) -> bool:
+    """Enable the rank-local path only if all attention-TP ranks agree.
+
+    A rank that keeps its rows local skips the attention-TP boundary, while a
+    rank that falls back reduces there. Issued together, the two sequences
+    hang the group. The per-layer decision reads device-side weight state, so
+    each rank digests its own layer facts and the group compares them once at
+    load time. Every rank sees the same gathered digests, so on disagreement
+    the path is disabled on all of them and nowhere else.
+    """
+    global _A3_RANK_LOCAL_AGREED
+    layers = getattr(model, "layers", None)
+    group = get_parallel().attn_tp_group
+    if layers is None:
+        _A3_RANK_LOCAL_AGREED = False
+        return False
+    signature = a3_rank_local_signature(
+        [a3_rank_local_layer_facts(decoder) for decoder in layers]
+    )
+    mine = torch.tensor([signature], dtype=torch.int64, device=_RANK_LOCAL_DEVICE)
+    gathered = torch.empty(
+        (group.world_size,), dtype=torch.int64, device=_RANK_LOCAL_DEVICE
+    )
+    group.all_gather_into_tensor(gathered, mine)
+    digests = gathered.tolist()
+    _A3_RANK_LOCAL_AGREED = len(set(digests)) == 1
+    if not _A3_RANK_LOCAL_AGREED:
+        positions = {}
+        for position, digest in enumerate(digests):
+            positions.setdefault(digest, []).append(position)
+        logger.error(
+            "A3 rank-local DSA is disabled: attention-TP ranks disagree on the "
+            "eligible layer set (digest -> positions %s). Every rank keeps the "
+            "ordinary attention-TP boundary.",
+            positions,
+        )
+    return _A3_RANK_LOCAL_AGREED
+
+
+def _a3_alloc_o(weight, group):
+    """Replicate the TP-sharded O projection into full-head row-major order."""
+    shard = weight.t().contiguous()
+    full = weight.new_empty((shard.shape[0] * group.world_size, shard.shape[1]))
+    return full, shard
+
+
+def prepare_a3_resident_o(model, layers: int) -> None:
+    """Replicate the first eligible sparse O projections before pool sizing."""
+    if layers < 0:
+        raise ValueError("A3 resident O layer count must be nonnegative")
+    parallel = get_parallel()
+    if (
+        not layers
+        or parallel.attn_tp_size <= 1
+        or parallel.attn_dp_size != 1
+        or parallel.attn_cp_size != 1
+        or parallel.attn_tp_size != parallel.moe_ep_size
+        or parallel.attn_tp_size != parallel.dcp_size
+        or parallel.moe_tp_size != 1
+        or not parallel.dcp_enabled
+        or parallel.moe_ep_group.ranks != parallel.attn_tp_group.ranks
+        or not envs.SGLANG_NPU_A3_MEGAMOE_STREAM_LOCAL_PROJECTION.get()
+        or not envs.SGLANG_NPU_A3_MEGAMOE_LOCAL_ROWS.get()
+        or not a3_rank_local_agreed()
+    ):
+        return
+    from sglang.srt.layers.moe.utils import get_moe_a2a_backend
+
+    if not get_moe_a2a_backend().is_ascend_ops():
+        return
+    group = parallel.attn_tp_group
+    for decoder in model.layers:
+        if not getattr(decoder, "is_layer_sparse", False):
+            continue
+        if not decoder._a3_rank_local_layer_supported():
+            continue
+        attention = decoder.self_attn
+        # Only a layer that can take the narrow query exchange ever reaches the
+        # local O projection; resident weights for any other layer would only
+        # spend HBM and use up the layer budget.
+        if (
+            getattr(attention, "attn_mqa_for_dsa_token_shard", None) is None
+            or getattr(attention, "w_vc_full", None) is None
+        ):
+            continue
+        weight = a3_local_output_weight(attention)
+        if weight is None:
+            continue
+        full, shard = _a3_alloc_o(weight, group)
+        group.all_gather_into_tensor(full, shard)
+        attention._a3_resident_o = full
+        attention.o_proj._derived_weight_cache_error = (
+            "Online weight updates require restarting with resident A3 O "
+            "projections disabled"
+        )
+        layers -= 1
+        if not layers:
+            break
+
+
+def _project_local_dsa_rows(m, values, plan):
+    """Project the full-head V output through the replicated O weight.
+
+    ``values`` is this rank's ``plan.rows`` rows with every attention-TP
+    rank's heads, as produced by the narrow V projection. Rows past the real
+    token tail are zeroed: the sparse operator only writes real queries and
+    the untouched memory can be NaN.
+    """
+    weight = a3_local_output_weight(m)
+    if weight is None or values.dtype != torch.bfloat16:
+        return None
+
+    group = get_parallel().attn_tp_group
+    values = values.reshape(plan.rows, -1)
+    # Checked, not assumed: a width other than every rank's head blocks means
+    # the narrow exchange or a replicated weight disagrees with the plan, and
+    # the projection would be silently wrong on every rank. The check follows
+    # the weight gather so every rank issues the same collective first.
+    width = m.num_local_heads * group.world_size * m.v_head_dim
+    o_weight = getattr(m, "_a3_resident_o", None)
+    if o_weight is None:
+        o_weight, shard = _a3_alloc_o(weight, group)
+        group.all_gather_into_tensor(o_weight, shard)
+    if values.shape[1] != width or o_weight.shape != (width, m.o_proj.output_size):
+        raise RuntimeError(
+            "A3 rank-local O projection got values "
+            f"{tuple(values.shape)} and weight {tuple(o_weight.shape)} for "
+            f"{plan.rows} rows; expected width {width} ({m.num_local_heads} "
+            f"local heads x {group.world_size} ranks x {m.v_head_dim}) and "
+            f"output width {m.o_proj.output_size}"
+        )
+    valid_rows = max(0, plan.local_end - plan.local_start)
+    if valid_rows < plan.rows:
+        values = values.clone()
+        values[valid_rows:].zero_()
+    output = values @ o_weight
+    print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
+    return RankLocalDsaOutput(output)
+
+
 def _apply_interleaved_rope_with_half_output(rotary_emb, positions, q_pe, k_pe):
     """Apply RoPE to interleaved Q/K and return half-layout outputs."""
     rotary_emb.get_cos_sin_with_position(positions)
@@ -430,7 +648,7 @@ def forward_dsa_prepare_npu(
 ):
     dynamic_scale = None
     # Resolved here so the core can read the cached plan back.
-    get_dsa_token_shard_plan(forward_batch)
+    shard_plan = get_dsa_token_shard_plan(forward_batch)
     # Prime the first packed prefix before QKV and indexer work is issued.
     if _dsa_dcp_extend_gathers_kv(forward_batch):
         metadata = forward_batch.attn_dcp_metadata
@@ -524,7 +742,16 @@ def forward_dsa_prepare_npu(
 
         q_nope, q_pe = q.split([m.qk_nope_head_dim, m.qk_rope_head_dim], dim=-1)
 
-        q_nope_out = batch_matmul_transpose(q_nope, m.w_kc, impl="torch_npu")
+        narrow = (
+            shard_plan is not None
+            and forward_batch.forward_mode is ForwardMode.EXTEND
+            and not is_in_prefill_graph_scope()
+            and q.dtype == torch.bfloat16
+            and getattr(m, "w_kc_full", None) is not None
+            and getattr(m, "w_vc_full", None) is not None
+        )
+        if not narrow:
+            q_nope_out = batch_matmul_transpose(q_nope, m.w_kc, impl="torch_npu")
 
         # NoPE layers (skip_rope=True, rotary_emb=None) skip rope entirely,
         # mirroring the None guard in forward_mla_prepare_npu.
@@ -544,6 +771,23 @@ def forward_dsa_prepare_npu(
                         m.rotary_emb.cos_sin_cache.index_select(0, positions)
                     )
                 q_pe, k_pe = m.rotary_emb(positions, q_pe, k_pe)
+
+        if narrow:
+            # Exchange narrow Q before the absorbed K projection expands it.
+            original_rows = q_nope.shape[0]
+            local_query = dsa_token_shard_redistribute_heads(
+                torch.cat((q_nope, q_pe), dim=-1), shard_plan
+            )
+            q_nope, q_pe = local_query.split(
+                [m.qk_nope_head_dim, m.qk_rope_head_dim], dim=-1
+            )
+            q_nope_out = _NarrowDsaQuery(
+                batch_matmul_transpose(
+                    q_nope.contiguous(), m.w_kc_full, impl="torch_npu"
+                ),
+                original_rows,
+            )
+            print_info_once("NPU DSA: using narrow query exchange and token-local V")
 
         if dsa_use_prefill_cp(forward_batch):
             # support allgather+rerrange
@@ -880,7 +1124,7 @@ def forward_dsa_core_npu(
     m: "DeepseekV2AttentionMLA",
     q_pe: torch.Tensor,
     k_pe: torch.Tensor,
-    q_nope_out: torch.Tensor,
+    q_nope_out: torch.Tensor | _NarrowDsaQuery,
     k_nope: torch.Tensor,
     topk_indices: torch.Tensor,
     forward_batch: "ForwardBatch",
@@ -916,6 +1160,7 @@ def forward_dsa_core_npu(
     # Under DCP, set only for an extend that gathers the KV: the plan refuses
     # the query gather, so a forward never takes both paths.
     dsa_token_shard_plan = get_dsa_token_shard_plan(forward_batch)
+    narrow = isinstance(q_nope_out, _NarrowDsaQuery)
     if dsa_token_shard_plan is None:
         attn_output = forward_mla_attention_npu(
             m,
@@ -935,11 +1180,14 @@ def forward_dsa_core_npu(
                 f"it: attn_mqa_for_dsa_token_shard={m.attn_mqa_for_dsa_token_shard is not None}, "
                 f"topk_indices={topk_indices is not None}"
             )
-        dsa_token_shard_rows = q_nope_out.shape[0]
-        q_nope_out = dsa_token_shard_redistribute_heads(
-            q_nope_out, dsa_token_shard_plan
-        )
-        q_pe = dsa_token_shard_redistribute_heads(q_pe, dsa_token_shard_plan)
+        if narrow:
+            q_nope_out, dsa_token_shard_rows = q_nope_out
+        else:
+            dsa_token_shard_rows = q_nope_out.shape[0]
+            q_nope_out = dsa_token_shard_redistribute_heads(
+                q_nope_out, dsa_token_shard_plan
+            )
+            q_pe = dsa_token_shard_redistribute_heads(q_pe, dsa_token_shard_plan)
         # A separate name is load-bearing: topk_indices is returned for the
         # next layer, and rebinding it would hand that a slice of a slice.
         topk_is_local = getattr(forward_batch, "npu_indexer_topk_is_local", None)
@@ -983,18 +1231,47 @@ def forward_dsa_core_npu(
             k_rope=k_pe.contiguous(),
             topk_indices=attn_topk_indices,
         )
+        attn_output = attn_output.reshape(dsa_token_shard_plan.rows, -1, m.kv_lora_rank)
+        if narrow:
+            # Restore token order after V narrows the result, retaining the
+            # existing output projection and layer-boundary contract.
+            attn_output = batch_matmul_transpose(
+                attn_output.contiguous(), m.w_vc_full, impl="torch_npu"
+            )
+            if (
+                gate is None
+                and runtime_context.get_forward().npu_a3_local_projection
+            ):
+                # Keep the output on this rank's rows: project O locally and
+                # hand rank-local hidden states straight to the FFN boundary.
+                # The scope flag means the decoder layer verified boundary and
+                # residual eligibility and is prepared to consume this.
+                rank_local = _project_local_dsa_rows(
+                    m, attn_output, dsa_token_shard_plan
+                )
+                if rank_local is not None:
+                    if dcp_gathers_kv:
+                        # So no later layer or forward reads a stale gather.
+                        dcp_metadata.extend_kv = None
+                    if not m.next_skip_topk:
+                        return rank_local, None
+                    else:
+                        return rank_local, topk_indices
         attn_output = dsa_token_shard_restore_tokens(
-            attn_output.reshape(dsa_token_shard_plan.rows, -1, m.kv_lora_rank),
+            attn_output,
             dsa_token_shard_plan,
             dsa_token_shard_rows,
         )
-        attn_output = attn_output.view(-1, m.num_local_heads, m.kv_lora_rank)
 
     if dcp_gathers_kv:
         # So no later layer or forward reads a stale gather.
         dcp_metadata.extend_kv = None
 
-    attn_bmm_output = batch_matmul_transpose(attn_output, m.w_vc, impl="torch_npu")
+    attn_bmm_output = (
+        attn_output
+        if narrow
+        else batch_matmul_transpose(attn_output, m.w_vc, impl="torch_npu")
+    )
 
     attn_bmm_output = attn_bmm_output.reshape(-1, m.num_local_heads * m.v_head_dim)
 
