@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
-from sglang.srt.environ import envs
 from sglang.srt.hardware_backend.npu.dcp_extend_gather import (
     NPUDecodeContextParallelMetadata,
 )
@@ -182,8 +181,7 @@ def _build_dsa_token_shard_plan(forward_batch) -> Optional[DsaTokenShardPlan]:
 def npu_dsa_extend_query_lens(forward_batch: "ForwardBatch") -> torch.Tensor:
     lengths = forward_batch.extend_seq_lens
     if (
-        not envs.SGLANG_NPU_DSA_CACHE_EXTEND_QUERY_LENS.get()
-        or forward_batch.forward_mode is not ForwardMode.EXTEND
+        forward_batch.forward_mode is not ForwardMode.EXTEND
         or is_in_prefill_graph_scope()
     ):
         return lengths.cumsum(dim=0)
