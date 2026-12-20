@@ -221,8 +221,9 @@ def dsa_token_shard_cumulative_key_lens(
     return cached
 
 
-def prepare_dsa_token_shard_weights(attention) -> None:
+def prepare_dsa_token_shard_weights(attention, mode: str) -> None:
     """Replicate BF16 absorbed projections in attention-rank head order."""
+    attention._dsa_projection_mode = None
     attention.w_kc_full = attention.w_vc_full = None
     if getattr(attention, "attn_mqa_for_dsa_token_shard", None) is None:
         return
@@ -233,6 +234,23 @@ def prepare_dsa_token_shard_weights(attention) -> None:
     # Preserve the K projection's transposed batched-matmul layout.
     k, v = weights
     group = get_parallel().attn_tp_group
+    if mode == "mc2":
+        from sglang.srt.layers.layernorm_sp import sp_fused_matmul_eligible
+
+        # The SP implementation uses the TP communicator, including on fallback.
+        if (
+            group.world_size not in (2, 4, 8, 16, 32)
+            or (
+                group.world_size > 8
+                and not torch.npu.get_device_name().startswith("Ascend910_93")
+            )
+            or not 256 <= attention.num_local_heads * attention.v_head_dim < 65535
+            or group.ranks != get_parallel().tp_group.ranks
+            or attention.o_proj.tp_group is not group
+            or not sp_fused_matmul_eligible(attention.o_proj)
+        ):
+            mode = "local"
+    attention._dsa_projection_mode = mode
     k_send = k.transpose(1, 2).contiguous()
     k_full = k_send.new_empty((k_send.shape[0] * group.world_size, *k_send.shape[1:]))
     v_full = v.new_empty((v.shape[0] * group.world_size, *v.shape[1:]))

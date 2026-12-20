@@ -467,6 +467,7 @@ def a3_rank_local_layer_facts(decoder) -> tuple:
     attention = decoder.self_attn
     return (
         bool(decoder._a3_rank_local_layer_supported()),
+        getattr(attention, "_dsa_projection_mode", None),
         a3_local_output_weight(attention) is not None,
         getattr(attention, "attn_mqa_for_dsa_token_shard", None) is not None,
         getattr(attention, "w_kc_full", None) is not None,
@@ -563,6 +564,8 @@ def prepare_a3_resident_o(model, layers: int) -> None:
             getattr(attention, "attn_mqa_for_dsa_token_shard", None) is None
             or getattr(attention, "w_vc_full", None) is None
         ):
+            continue
+        if attention._dsa_projection_mode == "mc2":
             continue
         weight = a3_local_output_weight(attention)
         if weight is None:
@@ -716,7 +719,7 @@ class _A5OStream:
     def __init__(self, depth: int) -> None:
         if depth not in self._DEPTHS:
             raise ValueError(
-                "SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS must be 0 (gather per "
+                "DSA projection buffers must be 0 (gather per "
                 f"forward), 2 (double) or 3 (triple) buffering, got {depth}"
             )
         self.depth = depth
@@ -808,17 +811,7 @@ class _A5OStream:
         self.pending = (peer.layer_id, slot_index, event)
 
 
-_A5_O_STREAM = None
-
-
-def _a5_o_stream() -> _A5OStream:
-    global _A5_O_STREAM
-    if _A5_O_STREAM is None:
-        _A5_O_STREAM = _A5OStream(envs.SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS.get())
-    return _A5_O_STREAM
-
-
-def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
+def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
     from sglang.srt.layers.moe.utils import (
         get_moe_a2a_backend,
         get_moe_ascend_ops_config,
@@ -891,11 +884,13 @@ def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
                 "Restart with A5 rank-local O disabled before updating weights."
             )
     if eligible:
+        streamed = _A5OStream(buffers)
+        for attention in eligible:
+            attention._a5_o_stream = streamed
         for attention, peer in zip(eligible, eligible[1:]):
             # A direct assignment registers the next attention as a child module.
             attention._a5_o_stream_peer = weakref.ref(peer)
         eligible[-1]._a5_o_stream_peer = None
-        streamed = _a5_o_stream()
         streamed.stats["eligible_layers"] = len(eligible)
         streamed.stats["resident_layers"] = resident_count
         logger.info(
@@ -907,7 +902,7 @@ def prepare_a5_local_output_weights(model, resident_layers: int) -> None:
 
 
 def _project_local_dsa_rows(m, values, plan):
-    """Project the full-head V output through the replicated O weight.
+    """Project full-head V rows with MC2 or a replicated O weight.
 
     ``values`` is this rank's ``plan.rows`` rows with every attention-TP
     rank's heads, as produced by the narrow V projection. Rows past the real
@@ -920,6 +915,15 @@ def _project_local_dsa_rows(m, values, plan):
         return None
 
     group = get_parallel().attn_tp_group
+    if a5_weight is None and getattr(m, "_dsa_projection_mode", None) == "mc2":
+        from sglang.srt.layers.layernorm_sp import row_parallel_gbar_matmul
+
+        # MC2 reduces rows in TP order. Restore the padded batch, including
+        # zeroes beyond the last real token, before applying the local shard.
+        restored = dsa_token_shard_restore_tokens(values, plan, plan.num_tokens_pad)
+        output = row_parallel_gbar_matmul(m.o_proj, restored.flatten(1), None)
+        return RankLocalDsaOutput(output)
+
     values = values.reshape(plan.rows, -1)
     # Checked, not assumed: a width other than every rank's head blocks means
     # the narrow exchange or a replicated weight disagrees with the plan, and
@@ -932,7 +936,7 @@ def _project_local_dsa_rows(m, values, plan):
             o_weight, shard = _a3_alloc_o(weight, group)
             group.all_gather_into_tensor(o_weight, shard)
     else:
-        o_weight = _a5_o_stream().take(m, weight, group)
+        o_weight = m._a5_o_stream.take(m, weight, group)
 
     quantized_o = a5_weight is not None and isinstance(o_weight, MXFP8OutputWeight)
     o_shape = o_weight.weight.shape if quantized_o else o_weight.shape
@@ -959,7 +963,7 @@ def _project_local_dsa_rows(m, values, plan):
     if a5_weight is not None:
         # Overlap the next eligible layer's O gather with this layer's
         # residual, RMSNorm and MoE compute.
-        _a5_o_stream().after(m)
+        m._a5_o_stream.after(m)
     print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
     return RankLocalDsaOutput(output)
 

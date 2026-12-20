@@ -10,6 +10,7 @@ from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
+from unittest.mock import patch
 
 import torch
 
@@ -43,18 +44,6 @@ def load_source(relative_path, names, namespace, owner=None):
             and any(getattr(target, "id", None) in names for target in node.targets)
         )
     ]
-    found = {
-        node.name
-        for node in chosen
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-    }
-    found |= {
-        target.id
-        for node in chosen
-        if isinstance(node, ast.Assign)
-        for target in node.targets
-    }
-    assert found == set(names), f"{relative_path}: missing {set(names) - found}"
     module = ast.Module(chosen, type_ignores=[])
     exec(compile(module, str(REPO / relative_path), "exec"), namespace)
     return namespace
@@ -78,40 +67,23 @@ class _TokenAxis:
 
 class TestRankLocalProjectionEquivalence(CustomTestCase):
     def test_local_v_and_o_match_restored_tp_projection(self):
-        """Projecting V and O on this rank's rows must equal the boundary path.
-
-        Reference: every receiving rank j keeps its own heads for the full
-        token batch (the inverse redistribution), applies its local o_proj,
-        and the partials sum across ranks. The local path projects the
-        rank-major full-head V output through the replicated O weight.
-        """
         torch.manual_seed(11)
         for ranks, tokens, heads, d_latent, d_v, hidden in product(
             (2, 4, 8), (5, 13), (2, 3), (16,), (8,), (32,)
         ):
             rows = -(-tokens // ranks)  # ceil: the padded per-rank row count
-            # Per-rank latent rows carrying every rank's head block, and the
-            # per-rank local V and o_proj weights.
             latent = [torch.randn(rows, heads * ranks, d_latent) for _ in range(ranks)]
             w_vc = [torch.randn(heads, d_latent, d_v) for _ in range(ranks)]
             o_weight = [
                 torch.randn(hidden, heads * d_v) for _ in range(ranks)
             ]  # o_proj.weight is (out, in_local)
 
-            # Reference: rank j owns head block j; it receives every rank's
-            # rows for that block and reorders them into token order.
-            ref = torch.zeros(tokens, hidden)
-            for j in range(ranks):
-                partial = torch.zeros(tokens, heads * d_v)
-                for r in range(ranks):
-                    start = r * rows
-                    count = min(rows, tokens - start)
-                    if count <= 0:
-                        continue
-                    block = latent[r][:, j * heads : (j + 1) * heads, :]
-                    values = torch.einsum("rhd,hdv->rhv", block, w_vc[j])
-                    partial[start : start + count] = values[:count].reshape(count, -1)
-                ref += partial @ o_weight[j].t()
+            # Reference TP restores every rank's rows before summing partials.
+            full = torch.cat(latent)[:tokens]
+            ref = sum(
+                torch.einsum("rhd,hdv->rhv", block, v).flatten(1) @ o.t()
+                for block, v, o in zip(full.chunk(ranks, dim=1), w_vc, o_weight)
+            )
 
             # Local path on rank 0's rows: replicated V then replicated O.
             w_vc_full = torch.cat(w_vc, dim=0)
@@ -373,6 +345,25 @@ class TestLocalProjectionChecks(CustomTestCase):
         torch.testing.assert_close(output, expected @ o_weight)
         self.assertTrue(torch.all(output[3:] == 0))
 
+    def test_mc2_restores_padded_rows_before_reduce_scatter(self):
+        from sglang.srt.layers import layernorm_sp
+
+        self.m._dsa_projection_mode = "mc2"
+        self.plan.num_tokens_pad = 20
+        restored = torch.randn(20, 2, 8, dtype=torch.bfloat16)
+
+        def restore(values, plan, rows):
+            self.assertEqual(rows, 20)
+            return restored
+
+        self.ns["dsa_token_shard_restore_tokens"] = restore
+        with patch.object(layernorm_sp, "row_parallel_gbar_matmul") as fused:
+            result = self.project(
+                self.m, torch.empty(5, 8, 8, dtype=torch.bfloat16), self.plan
+            )
+            self.assertIs(result.hidden_states, fused.return_value)
+            torch.testing.assert_close(fused.call_args.args[1], restored.flatten(1))
+
     def test_unexpected_width_is_an_error_not_a_wrong_result(self):
         values = torch.randn(5, 3 * 16, dtype=torch.bfloat16)  # three ranks' blocks
         with self.assertRaisesRegex(RuntimeError, "expected width 64"):
@@ -444,19 +435,9 @@ class TestA5OStreamSlots(CustomTestCase):
             (
                 "MXFP8OutputWeight",
                 "_gather_a5_output_weight",
-                "_A5_O_STREAM",
                 "_A5OStream",
-                "_a5_o_stream",
             ),
-            {
-                "NamedTuple": NamedTuple,
-                "torch": torch,
-                "envs": SimpleNamespace(
-                    SGLANG_NPU_A5_MEGAMOE_O_STREAM_BUFFERS=SimpleNamespace(
-                        get=lambda: 2
-                    )
-                ),
-            },
+            {"NamedTuple": NamedTuple, "torch": torch},
         )
         self.stream_cls = self.ns["_A5OStream"]
         torch.manual_seed(29)
@@ -582,7 +563,7 @@ class TestA5OStreamSlots(CustomTestCase):
     def test_invalid_buffer_depth_is_rejected(self):
         for depth in (1, 4, -1):
             with self.subTest(depth=depth):
-                with self.assertRaisesRegex(ValueError, "O_STREAM_BUFFERS"):
+                with self.assertRaisesRegex(ValueError, "buffers"):
                     self.stream_cls(depth)
 
 

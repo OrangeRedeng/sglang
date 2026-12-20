@@ -3395,7 +3395,8 @@ class DeepseekV2DecoderLayer(nn.Module):
         if (
             _is_npu
             and captured_last_layer_outputs is None
-            and envs.SGLANG_NPU_DSA_LOCAL_PROJECTION.get()
+            and getattr(self.self_attn, "_dsa_projection_mode", None)
+            in ("local", "mc2")
         ):
             local_plan = self._a3_local_projection_plan(forward_batch)
         # Only this scope may receive a RankLocalDsaOutput from the attention

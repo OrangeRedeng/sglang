@@ -746,14 +746,22 @@ class DeepseekV2WeightLoaderMixin:
                         if self.model.start_layer <= layer_id < self.model.end_layer:
                             layer_ids.add(layer_id)
 
-        local_projection = (
-            _is_npu and not is_nextn and envs.SGLANG_NPU_DSA_LOCAL_PROJECTION.get()
+        projection = (
+            envs.SGLANG_NPU_DSA_PROJECTION.get() if _is_npu and not is_nextn else None
         )
-        narrow_dsa = local_projection or (
-            _is_npu
-            and not is_nextn
-            and envs.SGLANG_NPU_ENABLE_DSA_TOKEN_SHARD_NARROW_A2A.get()
-        )
+        if projection is not None:
+            if not isinstance(projection, dict) or projection.keys() - {
+                "mode",
+                "resident_layers",
+                "buffers",
+            }:
+                raise ValueError(
+                    "Expected DSA projection mode, resident_layers and buffers"
+                )
+            if projection.get("mode") not in ("narrow", "local", "mc2"):
+                raise ValueError("DSA projection mode must be narrow, local or mc2")
+        narrow_dsa = projection is not None
+        local_projection = narrow_dsa and projection["mode"] != "narrow"
         if narrow_dsa:
             from sglang.srt.layers.attention.dsa.dsa_token_shard import (
                 prepare_dsa_token_shard_weights,
@@ -994,7 +1002,7 @@ class DeepseekV2WeightLoaderMixin:
                 self_attn.use_deep_gemm_bmm = True
 
             if narrow_dsa:
-                prepare_dsa_token_shard_weights(self_attn)
+                prepare_dsa_token_shard_weights(self_attn, projection["mode"])
 
         if local_projection:
             from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
@@ -1007,9 +1015,13 @@ class DeepseekV2WeightLoaderMixin:
                 is_npu_arch35,
             )
 
-            resident = envs.SGLANG_NPU_DSA_RESIDENT_O_LAYERS.get()
+            resident = projection.get("resident_layers", 0)
+            if not isinstance(resident, int) or resident < 0:
+                raise ValueError("DSA resident_layers must be a nonnegative integer")
             if is_npu_arch35():
-                prepare_a5_local_output_weights(self.model, resident)
+                prepare_a5_local_output_weights(
+                    self.model, resident, projection.get("buffers", 2)
+                )
             elif is_npu_arch22() and agree_a3_rank_local_eligibility(self.model):
                 prepare_a3_resident_o(self.model, resident)
 
