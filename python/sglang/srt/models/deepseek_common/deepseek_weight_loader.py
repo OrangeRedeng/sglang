@@ -1045,8 +1045,8 @@ class DeepseekV2WeightLoaderMixin:
         if local_projection:
             from sglang.srt.hardware_backend.npu.modules.deepseek_v2_attention_mla_npu import (
                 agree_a3_rank_local_eligibility,
+                defer_a5_local_output_weights,
                 prepare_a3_resident_o,
-                prepare_a5_local_output_weights,
             )
             from sglang.srt.hardware_backend.npu.utils import (
                 is_npu_arch22,
@@ -1057,8 +1057,8 @@ class DeepseekV2WeightLoaderMixin:
             if not isinstance(resident, int) or resident < 0:
                 raise ValueError("DSA resident_layers must be a nonnegative integer")
             if is_npu_arch35():
-                prepare_a5_local_output_weights(
-                    self.model, resident, projection.get("buffers", 2)
+                defer_a5_local_output_weights(
+                    self, resident, projection.get("buffers", 2)
                 )
             elif is_npu_arch22() and agree_a3_rank_local_eligibility(self.model):
                 prepare_a3_resident_o(self.model, resident)

@@ -830,7 +830,7 @@ class _A5OStream:
         self.pending = (peer.layer_id, slot_index, event)
 
 
-def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
+def defer_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
     from sglang.srt.layers.moe.utils import (
         get_moe_a2a_backend,
         get_moe_ascend_ops_config,
@@ -855,6 +855,12 @@ def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -
     ):
         return
 
+    # MoE backend selection is scoped to loading. MXFP8 scales are paired later.
+    model._pending_a5_local_o = (resident_layers, buffers)
+
+
+def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
+    group = get_parallel().attn_tp_group
     weights = []
     facts = []
     for decoder in model.layers:
