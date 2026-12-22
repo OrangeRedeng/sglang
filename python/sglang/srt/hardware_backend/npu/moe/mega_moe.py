@@ -595,10 +595,12 @@ def run_mega_moe(
             f"on {'arch35' if is_arch35 else 'arch22'}"
         )
 
-    # Skip resolving the count when the fast-prep contract already fails.
+    # Use the original routing-based padding mask for Arch35 W4A4.
     num_token_non_padded = (
         _resolve_num_token_non_padded()
-        if state.valid_topk_ids and state.ep_size >= 2
+        if state.valid_topk_ids
+        and state.ep_size >= 2
+        and not isinstance(kernel, NPUW4A4MXFP4MoEMethod)
         else None
     )
     if _can_fast_prepare(x, state, config, is_arch35, num_token_non_padded):
