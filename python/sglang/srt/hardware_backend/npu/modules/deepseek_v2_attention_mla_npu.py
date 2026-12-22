@@ -859,6 +859,18 @@ def defer_a5_local_output_weights(model, resident_layers: int, buffers: int) -> 
     model._pending_a5_local_o = (resident_layers, buffers)
 
 
+def _a5_mxfp8_mc2_available() -> bool:
+    from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
+        get_quant_mm_reduce_scatter,
+    )
+
+    return (
+        "950DT" in torch.npu.get_device_name()
+        and get_quant_mm_reduce_scatter() is not None
+        and hasattr(torch, "float8_e8m0fnu")
+    )
+
+
 def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
     group = get_parallel().attn_tp_group
     weights = []
@@ -875,7 +887,15 @@ def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -
         ):
             weight = _a5_local_output_weight(attention)
         if isinstance(weight, MXFP8OutputWeight):
-            fact = ("mxfp8", tuple(weight.weight.shape), tuple(weight.scale.shape))
+            mc2 = (
+                getattr(attention, "_dsa_projection_mode", None) == "mc2"
+                and _a5_mxfp8_mc2_available()
+            )
+            fact = (
+                "mc2" if mc2 else "mxfp8",
+                tuple(weight.weight.shape),
+                tuple(weight.scale.shape),
+            )
         elif weight is not None:
             fact = ("bf16", tuple(weight.shape))
         else:
@@ -889,7 +909,7 @@ def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -
 
     eligible = []
     resident_count = 0
-    for decoder, weight in zip(model.layers, weights, strict=True):
+    for decoder, weight, fact in zip(model.layers, weights, facts, strict=True):
         if weight is None:
             continue
         attention = decoder.self_attn
@@ -897,6 +917,10 @@ def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -
         attention._a5_local_o_proj = (
             weight.detach() if isinstance(weight, torch.Tensor) else weight
         )
+        # MC2 consumes the original TP shard and must stay out of the prefetch chain.
+        if fact[0] == "mc2":
+            continue
+        attention._dsa_projection_mode = "local"
         eligible.append(attention)
         if resident_layers:
             attention._a5_resident_o = _gather_a5_output_weight(weight, group)
@@ -940,13 +964,28 @@ def _project_local_dsa_rows(m, values, plan):
         return None
 
     group = get_parallel().attn_tp_group
-    if a5_weight is None and getattr(m, "_dsa_projection_mode", None) == "mc2":
-        from sglang.srt.layers.layernorm_sp import row_parallel_gbar_matmul
-
+    if getattr(m, "_dsa_projection_mode", None) == "mc2":
         # MC2 reduces rows in TP order. Restore the padded batch, including
         # zeroes beyond the last real token, before applying the local shard.
         restored = dsa_token_shard_restore_tokens(values, plan, plan.num_tokens_pad)
-        output = row_parallel_gbar_matmul(m.o_proj, restored.flatten(1), None)
+        if a5_weight is not None:
+            from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
+                npu_mxfp8_mm_reduce_scatter,
+            )
+            from sglang.srt.layers.layernorm_sp import _npu_hccl_comm_name
+
+            output = npu_mxfp8_mm_reduce_scatter(
+                restored.flatten(1),
+                weight.weight,
+                weight.scale,
+                _npu_hccl_comm_name(),
+                group.world_size,
+            )
+            print_info_once("NPU DSA: MXFP8 MC2 dispatched")
+        else:
+            from sglang.srt.layers.layernorm_sp import row_parallel_gbar_matmul
+
+            output = row_parallel_gbar_matmul(m.o_proj, restored.flatten(1), None)
         return RankLocalDsaOutput(output)
 
     values = values.reshape(plan.rows, -1)

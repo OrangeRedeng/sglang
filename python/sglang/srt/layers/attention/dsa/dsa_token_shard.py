@@ -235,9 +235,10 @@ def prepare_dsa_token_shard_weights(attention, mode: str) -> None:
     k, v = weights
     group = get_parallel().attn_tp_group
     if mode == "mc2":
+        from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
         from sglang.srt.layers.layernorm_sp import sp_fused_matmul_eligible
 
-        # The SP implementation uses the TP communicator, including on fallback.
+        # Arch35 checks the packed MXFP8 weights after ModelSlim postprocessing.
         if (
             group.world_size not in (2, 4, 8, 16, 32)
             or (
@@ -247,7 +248,7 @@ def prepare_dsa_token_shard_weights(attention, mode: str) -> None:
             or not 256 <= attention.num_local_heads * attention.v_head_dim < 65535
             or group.ranks != get_parallel().tp_group.ranks
             or attention.o_proj.tp_group is not group
-            or not sp_fused_matmul_eligible(attention.o_proj)
+            or (not is_npu_arch35() and not sp_fused_matmul_eligible(attention.o_proj))
         ):
             mode = "local"
     attention._dsa_projection_mode = mode
