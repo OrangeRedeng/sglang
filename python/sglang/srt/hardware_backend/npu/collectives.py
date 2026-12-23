@@ -27,7 +27,6 @@ def reduce_scatter_as_all_reduce(
 
     from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
 
-    # Native ReduceScatter failed at 22 MiB on eight Ascend 950DT ranks.
     if not is_npu_arch35():
         return False
 
@@ -59,9 +58,11 @@ def reduce_scatter_as_all_reduce(
         and get_parallel().moe_ep_size == 8
     ):
         send = input.contiguous().view(-1, output.shape[1])
+        # Eight 950DT ranks passed at 20 MiB and hit EI0006 at 22 MiB.
         if input.nbytes <= 20 * 1024**2:
             from sglang.srt.distributed.utils import reduce_scatter_single
 
+            print_info_once("Arch35 attention uses native ReduceScatter")
             # The attention boundary passes a view of input as output.
             shard = torch.empty_like(output, memory_format=torch.contiguous_format)
             reduce_scatter_single(shard, send, group=group.device_group)
