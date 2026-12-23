@@ -3321,8 +3321,11 @@ class DeepseekV2DecoderLayer(nn.Module):
         expert and no fused shared experts; every other layer keeps the
         ordinary attention-to-FFN boundary.
         """
+        cached = getattr(self, "_rank_local_supported", None)
+        if cached is not None:
+            return cached
         mlp = self.mlp
-        return (
+        self._rank_local_supported = (
             getattr(self.config, "model_type", None) == "glm_moe_dsa"
             and self.self_attn.use_dsa
             and not self.is_nextn
@@ -3332,6 +3335,7 @@ class DeepseekV2DecoderLayer(nn.Module):
             and mlp._shared_expert_tp1
             and not mlp.num_fused_shared_experts
         )
+        return self._rank_local_supported
 
     def _a3_local_projection_plan(self, forward_batch):
         """Eligibility for keeping this rank's attention output rows local.

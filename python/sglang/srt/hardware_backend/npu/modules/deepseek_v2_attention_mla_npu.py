@@ -553,8 +553,7 @@ def prepare_a3_resident_o(model, layers: int) -> None:
         raise ValueError("A3 resident O layer count must be nonnegative")
     parallel = get_parallel()
     if (
-        not layers
-        or parallel.attn_tp_size <= 1
+        parallel.attn_tp_size <= 1
         or parallel.attn_dp_size != 1
         or parallel.attn_cp_size != 1
         or parallel.attn_tp_size != parallel.moe_ep_size
@@ -589,16 +588,16 @@ def prepare_a3_resident_o(model, layers: int) -> None:
         weight = a3_local_output_weight(attention)
         if weight is None:
             continue
-        full, shard = _a3_alloc_o(weight, group)
-        group.all_gather_into_tensor(full, shard)
-        attention._a3_resident_o = full
+        if layers:
+            full, shard = _a3_alloc_o(weight, group)
+            group.all_gather_into_tensor(full, shard)
+            attention._a3_resident_o = full
+            layers -= 1
+        else:
+            attention._a3_o_send = weight.detach().t().contiguous()
         attention.o_proj._derived_weight_cache_error = (
-            "Online weight updates require restarting with resident A3 O "
-            "projections disabled"
+            "Restart with A3 rank-local O disabled before updating weights."
         )
-        layers -= 1
-        if not layers:
-            break
 
 
 class MXFP8OutputWeight(NamedTuple):
@@ -657,13 +656,8 @@ def _a5_local_output_weight(m):
     return None
 
 
-def _gather_a5_output_weight(weight, group, into=None):
-    """Gather a TP-sharded O weight into rank-major full order.
-
-    ``into`` optionally supplies the persistent buffers of a streamed slot:
-    the gathered payload/scale temps are reused when their geometry matches,
-    so repeated forwards write the same addresses instead of allocating.
-    """
+def _gather_a5_output_weight(weight, group, into=None, scratch=None):
+    """Only the serial prefetch stream shares scratch across output slots."""
     if isinstance(weight, MXFP8OutputWeight):
         world = group.world_size
         package = into.get("package") if into is not None else None
@@ -684,33 +678,33 @@ def _gather_a5_output_weight(weight, group, into=None):
                     (weight.scale.shape[1], world * weight.scale.shape[0], 2)
                 ).transpose(0, 1),
             )
-        temps = into.get("gathered") if into is not None else None
-        if not (isinstance(temps, list) and len(temps) == len(weight)):
-            temps = [None] * len(weight)
-        gathered = []
-        for shard, full_slot, temp in zip(weight, package, temps, strict=True):
-            # Gather bytes, then concatenate the input columns and scale pairs
-            # in the same rank order as the narrow attention head blocks.
-            send = shard.transpose(0, 1).contiguous().view(torch.uint8)
-            expected = (world * send.shape[0], *send.shape[1:])
-            if (
-                temp is None
-                or temp.shape != expected
-                or temp.dtype != torch.uint8
-                or temp.device != send.device
-            ):
-                temp = send.new_empty(expected)
-            group.all_gather_into_tensor(temp, send)
-            # Split the destination into rank views to avoid materializing a
-            # second full projection when flattening the transposed gather.
-            destination = full_slot.view(torch.uint8).unflatten(
-                0, (world, send.shape[1])
-            )
-            destination.copy_(temp.view(world, *send.shape).transpose(1, 2))
-            gathered.append(temp)
+        if scratch is not None:
+            # Pack the two byte payloads into one collective without changing
+            # the transposed GEMM layout or interleaving scales between ranks.
+            payload = weight.weight.t().contiguous().view(torch.uint8).flatten()
+            scales = weight.scale.transpose(0, 1).contiguous().flatten()
+            size = payload.numel() + scales.numel()
+            send = scratch.get("send")
+            if send is None or send.numel() != size or send.device != payload.device:
+                send = scratch["send"] = payload.new_empty(size)
+                scratch["recv"] = payload.new_empty((world, size))
+            torch.cat((payload, scales), out=send)
+            recv = scratch["recv"]
+            group.all_gather_into_tensor(recv.flatten(), send)
+            parts = recv.split((payload.numel(), scales.numel()), dim=1)
+
+        for i, (shard, full_slot) in enumerate(zip(weight, package, strict=True)):
+            shape = shard.transpose(0, 1).shape
+            if scratch is None:
+                send = shard.transpose(0, 1).contiguous().view(torch.uint8)
+                temp = send.new_empty((world * shape[0], *shape[1:]))
+                group.all_gather_into_tensor(temp, send)
+            else:
+                temp = parts[i]
+            destination = full_slot.view(torch.uint8).unflatten(0, (world, shape[1]))
+            destination.copy_(temp.view(world, *shape).transpose(1, 2))
         if into is not None:
             into["package"] = package
-            into["gathered"] = gathered
         return package
 
     full = into.get("package") if into is not None else None
@@ -726,7 +720,6 @@ def _gather_a5_output_weight(weight, group, into=None):
     group.all_gather_into_tensor(full, send)
     if into is not None:
         into["package"] = full
-        into["gathered"] = None
     return full
 
 
@@ -743,7 +736,10 @@ class _A5OStream:
             )
         self.depth = depth
         self.stream = None  # Side stream, created on first NPU use.
-        self.slots = [None] * depth  # One {'package', 'gathered'} per parity.
+        self.slots = [{} for _ in range(depth)]
+        self.scratch = {}
+        self.events = [None] * depth
+        self.lookahead = None
         self.pending = None  # (layer_id, slot_index, event) of a prefetch.
         self.stats = {
             "eligible_layers": 0,
@@ -761,73 +757,91 @@ class _A5OStream:
             self.stream = torch.npu.Stream(priority=0)
         return self.stream
 
-    def _fill(self, slot_index, weight, group):
-        slot = self.slots[slot_index]
-        if slot is None:
-            slot = {"package": None, "gathered": None}
-            self.slots[slot_index] = slot
-        return _gather_a5_output_weight(weight, group, into=slot)
+    def _fill(self, slot_index, weight, group, *, prefetch=False):
+        packed = prefetch and isinstance(weight, MXFP8OutputWeight)
+        self.stats["all_gathers"] += (
+            2 if isinstance(weight, MXFP8OutputWeight) and not packed else 1
+        )
+        return _gather_a5_output_weight(
+            weight,
+            group,
+            into=self.slots[slot_index],
+            scratch=self.scratch if packed else None,
+        )
 
-    def _settle_pending(self, layer_id):
-        pending = self.pending
-        if pending is None:
-            return
-        self.pending = None
-        if pending[0] != layer_id and pending[2] is not None:
-            # The side stream may still be writing a slot; order this stream
-            # behind it instead of assuming the next take consumes it.
-            torch.npu.current_stream().wait_event(pending[2])
+    def _discard_pending(self):
+        last = self.lookahead or self.pending
+        if last is not None and last[2] is not None:
+            torch.npu.current_stream().wait_event(last[2])
+        self.pending = self.lookahead = None
 
     def take(self, m, weight, group):
         """The resident weight, or this layer's slot filled by prefetch or gather."""
         resident = getattr(m, "_a5_resident_o", None)
         if resident is not None:
             self.stats["resident_uses"] += 1
-            self._settle_pending(m.layer_id)
+            self._discard_pending()
             return resident
         if self.depth == 0:
             package = _gather_a5_output_weight(weight, group)
+            self.stats["all_gathers"] += (
+                2 if isinstance(weight, MXFP8OutputWeight) else 1
+            )
             self.stats["prefetch_misses"] += 1
         else:
             pending = self.pending
             if pending is not None and pending[0] == m.layer_id:
                 _, slot_index, event = pending
-                self.pending = None
+                self.pending, self.lookahead = self.lookahead, None
                 if event is not None:
                     torch.npu.current_stream().wait_event(event)
                 package = self.slots[slot_index]["package"]
                 self.stats["prefetch_hits"] += 1
             else:
-                self._settle_pending(m.layer_id)
-                package = self._fill(m.layer_id % self.depth, weight, group)
+                self._discard_pending()
+                slot = getattr(m, "_a5_o_slot", m.layer_id % self.depth)
+                package = self._fill(slot, weight, group)
                 self.stats["prefetch_misses"] += 1
-        self.stats["all_gathers"] += 2 if isinstance(weight, MXFP8OutputWeight) else 1
         return package
 
-    def after(self, m):
-        """Prefetch the next eligible non-resident layer's O weight."""
-        if self.depth == 0:
-            return
-        peer_ref = getattr(m, "_a5_o_stream_peer", None)
-        peer = peer_ref() if peer_ref is not None else None
-        if peer is None or getattr(peer, "_a5_resident_o", None) is not None:
-            return
-        weight = peer._a5_local_o_proj
+    def _enqueue(self, m):
+        weight = m._a5_local_o_proj
         tensor = weight.weight if isinstance(weight, MXFP8OutputWeight) else weight
         stream = self._side_stream(tensor.device)
         if stream is None:
-            # No side stream (host tests, or a non-NPU device): the next
-            # take() fills the slot inline on the calling stream.
-            return
-        # The side stream may rewrite slot (peer.layer_id % depth) only after
-        # its previous reader finished; the wait covers everything enqueued on
-        # the current stream, including this layer's projection.
+            return None
+        slot = m._a5_o_slot
+        # The previous projection using this slot must finish before reuse.
         stream.wait_stream(torch.npu.current_stream())
-        slot_index = peer.layer_id % self.depth
         with torch.npu.stream(stream):
-            self._fill(slot_index, weight, get_parallel().attn_tp_group)
-            event = stream.record_event()
-        self.pending = (peer.layer_id, slot_index, event)
+            self._fill(slot, weight, get_parallel().attn_tp_group, prefetch=True)
+            if self.events[slot] is None:
+                self.events[slot] = torch.npu.Event()
+            self.events[slot].record(stream)
+        return m.layer_id, slot, self.events[slot]
+
+    def prime(self, m):
+        if not self.depth or hasattr(m, "_a5_resident_o"):
+            return
+        if self.pending is not None:
+            if self.pending[0] == m.layer_id:
+                return
+            self._discard_pending()
+        self.pending = self._enqueue(m)
+
+    def after(self, m):
+        """Keep up to depth - 1 upcoming projections in distinct slots."""
+        for _ in range(self.depth - 1):
+            peer_ref = m._a5_o_stream_peer
+            m = peer_ref() if peer_ref is not None else None
+            if m is None or getattr(m, "_a5_resident_o", None) is not None:
+                return
+            if self.pending is None:
+                self.pending = self._enqueue(m)
+                if self.pending is None:
+                    return
+            elif self.pending[0] != m.layer_id:
+                self.lookahead = self._enqueue(m)
 
 
 def defer_a5_local_output_weights(model, resident_layers: int, buffers: int) -> None:
@@ -926,16 +940,19 @@ def prepare_a5_local_output_weights(model, resident_layers: int, buffers: int) -
             attention._a5_resident_o = _gather_a5_output_weight(weight, group)
             resident_layers -= 1
             resident_count += 1
-        if weight is not attention.o_proj.weight or hasattr(
-            attention, "_a5_resident_o"
-        ):
-            attention.o_proj._derived_weight_cache_error = (
-                "Restart with A5 rank-local O disabled before updating weights."
-            )
+        elif isinstance(weight, torch.Tensor):
+            # Cache the contiguous BF16 send layout once for streamed layers.
+            attention._a5_local_o_proj = weight.detach().t().contiguous().t()
+        attention.o_proj._derived_weight_cache_error = (
+            "Restart with A5 rank-local O disabled before updating weights."
+        )
     if eligible:
         streamed = _A5OStream(buffers)
-        for attention in eligible:
+        for index, attention in enumerate(eligible):
             attention._a5_o_stream = streamed
+            if buffers:
+                # Layer IDs can have gaps when only some layers are eligible.
+                attention._a5_o_slot = index % buffers
         for attention, peer in zip(eligible, eligible[1:]):
             # A direct assignment registers the next attention as a child module.
             attention._a5_o_stream_peer = weakref.ref(peer)
@@ -997,10 +1014,15 @@ def _project_local_dsa_rows(m, values, plan):
     if a5_weight is None:
         o_weight = getattr(m, "_a3_resident_o", None)
         if o_weight is None:
-            o_weight, shard = _a3_alloc_o(weight, group)
+            shard = getattr(m, "_a3_o_send", None)
+            if shard is None:
+                o_weight, shard = _a3_alloc_o(weight, group)
+            else:
+                o_weight = shard.new_empty((width, shard.shape[1]))
             group.all_gather_into_tensor(o_weight, shard)
     else:
         o_weight = m._a5_o_stream.take(m, weight, group)
+        m._a5_o_stream.after(m)
 
     quantized_o = a5_weight is not None and isinstance(o_weight, MXFP8OutputWeight)
     o_shape = o_weight.weight.shape if quantized_o else o_weight.shape
@@ -1024,10 +1046,6 @@ def _project_local_dsa_rows(m, values, plan):
         output = npu_w8a8_mxfp8_linear(values, o_weight.weight, [], o_weight.scale)
     else:
         output = values @ o_weight
-    if a5_weight is not None:
-        # Overlap the next eligible layer's O gather with this layer's
-        # residual, RMSNorm and MoE compute.
-        m._a5_o_stream.after(m)
     print_info_once("NPU DSA: projecting O on rank-local rows for MegaMoE")
     return RankLocalDsaOutput(output)
 
@@ -1612,6 +1630,13 @@ def forward_dsa_core_npu(
             attn_topk_indices = dsa_token_shard_slice(
                 attn_topk_indices, dsa_token_shard_plan
             )
+        local_projection = (
+            narrow
+            and gate is None
+            and runtime_context.get_forward().npu_a3_local_projection
+        )
+        if local_projection and hasattr(m, "_a5_o_stream"):
+            m._a5_o_stream.prime(m)
         attn_output = m.attn_mqa_for_dsa_token_shard(
             q_nope_out.contiguous(),
             k_nope.contiguous(),
@@ -1628,7 +1653,7 @@ def forward_dsa_core_npu(
             attn_output = batch_matmul_transpose(
                 attn_output.contiguous(), m.w_vc_full, impl="torch_npu"
             )
-            if gate is None and runtime_context.get_forward().npu_a3_local_projection:
+            if local_projection:
                 rank_local = _project_local_dsa_rows(
                     m, attn_output, dsa_token_shard_plan
                 )
