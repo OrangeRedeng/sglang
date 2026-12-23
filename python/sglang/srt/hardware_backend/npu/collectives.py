@@ -21,13 +21,13 @@ def reduce_scatter_as_all_reduce(
     input: torch.Tensor,
     sizes: list[int] | None = None,
 ) -> bool:
-    """Work around HCCL EI0006 by reducing the full input before slicing."""
+    """Work around HCCL EI0006 for Arch35 ReduceScatter."""
     if group.world_size <= 1:
         return False
 
     from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
 
-    # EI0006 also occurs on plain HCCL groups without EP at 32 MiB.
+    # Native ReduceScatter failed at 22 MiB on eight Ascend 950DT ranks.
     if not is_npu_arch35():
         return False
 
@@ -48,6 +48,32 @@ def reduce_scatter_as_all_reduce(
         ):
             return False
         offset = sum(sizes[: group.rank_in_group])
+
+    if (
+        sizes is None
+        and group.world_size == 8
+        and input.dtype == output.dtype == torch.bfloat16
+        and output.ndim == 2
+        and 0 < input.nbytes <= 1024**3
+        and group is get_parallel().attn_tp_group
+        and get_parallel().moe_ep_size == 8
+    ):
+        send = input.contiguous().view(-1, output.shape[1])
+        if input.nbytes <= 20 * 1024**2:
+            from sglang.srt.distributed.utils import reduce_scatter_single
+
+            # The attention boundary passes a view of input as output.
+            shard = torch.empty_like(output, memory_format=torch.contiguous_format)
+            reduce_scatter_single(shard, send, group=group.device_group)
+            output.copy_(shard)
+            return True
+
+        # Finish the exchange before writing a potentially aliased output.
+        print_info_once("Arch35 attention ReduceScatter uses AllToAll + sum")
+        received = input.new_empty((group.world_size, *output.shape))
+        group.all_to_all_single(received.flatten(0, 1), send)
+        torch.sum(received, dim=0, out=output)
+        return True
 
     print_info_once("Arch35 ReduceScatter uses AllReduce + slice")
     # all_reduce sums in place; the caller still owns ``input``.

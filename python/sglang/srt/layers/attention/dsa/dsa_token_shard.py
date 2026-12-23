@@ -178,6 +178,22 @@ def _build_dsa_token_shard_plan(forward_batch) -> Optional[DsaTokenShardPlan]:
     return plan
 
 
+def npu_dsa_extend_query_lens(forward_batch: "ForwardBatch") -> torch.Tensor:
+    lengths = forward_batch.extend_seq_lens
+    if (
+        forward_batch.forward_mode is not ForwardMode.EXTEND
+        or is_in_prefill_graph_scope()
+    ):
+        return lengths.cumsum(dim=0)
+
+    # Eager scheduling rebinds the length tensor after changing padding.
+    cached = getattr(forward_batch, "_npu_dsa_extend_query_lens", None)
+    if cached is None or cached[0] is not lengths:
+        cached = (lengths, lengths.cumsum(dim=0))
+        forward_batch._npu_dsa_extend_query_lens = cached
+    return cached[1]
+
+
 def dsa_token_shard_cumulative_query_lens(
     forward_batch: "ForwardBatch", plan: DsaTokenShardPlan, device: torch.device
 ) -> torch.Tensor:
