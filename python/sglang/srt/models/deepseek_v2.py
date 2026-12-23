@@ -1896,21 +1896,25 @@ class DeepseekV2MoE(nn.Module):
         )
 
         if hidden_states.shape[0] > 0:
-            # router_logits: (num_tokens, n_experts)
-            router_logits = self.gate(hidden_states, forward_batch=forward_batch)
-            if not sbo_enabled_flag and self.num_fused_shared_experts == 0:
-                if self._can_overlap_npu_mega_moe_shared_expert():
-                    from sglang.srt.hardware_backend.npu.cmo import (
-                        shared_expert_on_independent_stream,
-                    )
+            separate_shared = (
+                not sbo_enabled_flag and self.num_fused_shared_experts == 0
+            )
+            if separate_shared and self._can_overlap_npu_mega_moe_shared_expert():
+                from sglang.srt.hardware_backend.npu.cmo import (
+                    shared_expert_on_independent_stream,
+                )
 
-                    shared_output = shared_expert_on_independent_stream(
-                        hidden_states,
-                        partial(self.shared_experts, fuse_npu_swiglu_quant=True),
-                        record_stream=True,
-                    )
-                    npu_shared_overlap = True
-                elif self.alt_stream is not None:
+                # Both branches read hidden_states. Fork before the router GEMM.
+                shared_output = shared_expert_on_independent_stream(
+                    hidden_states,
+                    partial(self.shared_experts, fuse_npu_swiglu_quant=True),
+                    events=self._npu_shared_events,
+                )
+                npu_shared_overlap = True
+
+            router_logits = self.gate(hidden_states, forward_batch=forward_batch)
+            if separate_shared and not npu_shared_overlap:
+                if self.alt_stream is not None:
                     self.alt_stream.wait_stream(torch.cuda.current_stream())
                     with torch.cuda.stream(self.alt_stream):
                         shared_output = self._forward_shared_experts(hidden_states)
@@ -2097,9 +2101,7 @@ class DeepseekV2MoE(nn.Module):
         )
 
         if npu_shared_overlap:
-            from sglang.srt.hardware_backend.npu.cmo import wait_share_stream
-
-            wait_share_stream()
+            torch.npu.current_stream().wait_event(self._npu_shared_events[1])
         elif (
             hidden_states.shape[0] > 0
             and not sbo_enabled_flag
@@ -2128,24 +2130,34 @@ class DeepseekV2MoE(nn.Module):
         ):
             return False
 
-        from sglang.srt.hardware_backend.npu.moe.shared_expert import (
-            is_mxfp8_shared_expert,
-        )
-        from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
         from sglang.srt.model_executor.runner_utils.prefill_graph import (
             is_in_prefill_graph_scope,
         )
 
-        # Both phases must dispatch the read-only native kernel on the main stream.
-        config = self.experts.dispatcher.moe_ascend_ops_config
-        return (
-            config.prefill == config.decode == "fused_op"
-            and is_npu_arch35()
-            and not is_in_breakable_cuda_graph()
-            and not is_in_prefill_graph_scope()
-            and not torch.npu.is_current_stream_capturing()
-            and is_mxfp8_shared_expert(self.shared_experts)
-        )
+        if (
+            is_in_breakable_cuda_graph()
+            or is_in_prefill_graph_scope()
+            or torch.npu.is_current_stream_capturing()
+        ):
+            return False
+
+        # Resolve the final quantization layout after weight post-processing.
+        if not hasattr(self, "_npu_shared_events"):
+            from sglang.srt.hardware_backend.npu.moe.shared_expert import (
+                is_mxfp8_shared_expert,
+            )
+            from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
+
+            config = self.experts.dispatcher.moe_ascend_ops_config
+            eligible = (
+                config.prefill == config.decode == "fused_op"
+                and is_npu_arch35()
+                and is_mxfp8_shared_expert(self.shared_experts)
+            )
+            self._npu_shared_events = (
+                (torch.npu.Event(), torch.npu.Event()) if eligible else None
+            )
+        return self._npu_shared_events is not None
 
     def _forward_shared_experts(
         self,
